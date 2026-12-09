@@ -1,10 +1,21 @@
 /* ----------------------------------------------------------------------------
    core/graph.js — the archive, as the radio needs it.
 
-   The radio consumes the SAME `graph.json` that New Release Atlas publishes
-   (compact "format 2"): nodes are tracks, links carry their components in
-   `c = [artist, primary, secondary, playlist]` and reference nodes by integer
-   index. Nothing here draws anything — the radio only ever *walks* the graph.
+   The radio consumes the SAME `graph.json` that New Release Atlas publishes:
+   nodes are tracks, links reference nodes by integer index and carry their
+   components in `c`, one count per KIND of link. Nothing here draws anything —
+   the radio only ever *walks* the graph.
+
+   The kinds are not hard-wired. The Atlas has changed them once already
+   (format 2: c = [artist, primary, secondary, playlist]; format 3, December
+   2026: c = [artist, primary, secondary], "same playlist" is no longer a link)
+   and the radio walked an archive with no links at all for it — every step a
+   jump, no error anywhere. So the component list is resolved from the archive
+   itself (`meta.components` when the Atlas declares it, else the known list for
+   `meta.format`), every link is checked against it, and an archive the radio
+   cannot read is REFUSED (the loader falls back to the bundled snapshot and
+   says so) instead of being walked wrong. See `describeArchive` and
+   scripts/archive_check.mjs, which CI runs against the live Atlas.
 
    Two sources, in order:
      1. the live Atlas snapshot (remote, always current with the map);
@@ -25,26 +36,118 @@ export const REMOTE_GRAPH_URL =
 
 export const LOCAL_GRAPH_URL = `${ENV.BASE_URL || '/'}graph.json`
 
+/**
+ * The link components of each archive format the radio knows, in `c` order.
+ * A new Atlas format that changes the kinds of link needs one line here — or
+ * nothing at all, if the Atlas declares `meta.components` itself.
+ */
+export const COMPONENTS_BY_FORMAT = {
+  2: ['artist', 'primary', 'secondary', 'playlist'],
+  3: ['artist', 'primary', 'secondary'],
+}
+
 // Fallback used when the archive carries no meta.linkWeights (older files).
+// Only the kinds the archive actually has are taken from here.
 export const DEFAULT_LINK_WEIGHTS = { artist: 3.0, primary: 1.2, secondary: 0.6, playlist: 0.3 }
 
 const TRACK_URL = (id) => `https://open.spotify.com/track/${id}`
 
-/** Hydrate "format 2": index-based links -> ids, weight from components. */
-export function hydrateGraph(raw) {
-  const nodes = raw.nodes.map((n) => ({ ...n, url: n.url || TRACK_URL(n.id) }))
-  const weights = { ...DEFAULT_LINK_WEIGHTS, ...((raw.meta && raw.meta.linkWeights) || {}) }
-  const links = raw.links.map((l) => {
-    const s = typeof l.source === 'number' ? nodes[l.source].id : l.source
-    const t = typeof l.target === 'number' ? nodes[l.target].id : l.target
-    const c = l.c || [0, 0, 0, 0]
-    return { source: s, target: t, c, weight: l.weight != null ? l.weight : componentWeight(c, weights) }
-  })
-  return { nodes, links, genres: raw.genres || [], meta: { ...(raw.meta || {}), linkWeights: weights } }
+/** Thrown for an archive the radio cannot walk correctly. */
+export class ArchiveError extends Error {}
+
+/**
+ * The link components of a raw archive, or an ArchiveError saying why they
+ * cannot be known. Order of trust: what the archive declares, then its format
+ * number, then (unversioned legacy files only) the shape of `c`.
+ */
+export function archiveComponents(raw) {
+  const meta = (raw && raw.meta) || {}
+  if (Array.isArray(meta.components)) {
+    if (!meta.components.length || !meta.components.every((k) => typeof k === 'string' && k))
+      throw new ArchiveError('meta.components is not a list of names')
+    return [...meta.components]
+  }
+  if (meta.format != null) {
+    const known = COMPONENTS_BY_FORMAT[meta.format]
+    if (!known)
+      throw new ArchiveError(
+        `archive format ${meta.format} is newer than this radio (knows ${Object.keys(COMPONENTS_BY_FORMAT).join(', ')})`
+      )
+    return [...known]
+  }
+  // No version at all: the old full format, links with an explicit weight and
+  // a 4-component c, if any.
+  return [...COMPONENTS_BY_FORMAT[2]]
 }
 
-export function componentWeight(c, w = DEFAULT_LINK_WEIGHTS) {
-  return c[0] * w.artist + c[1] * w.primary + c[2] * w.secondary + c[3] * w.playlist
+/**
+ * Hydrate a compact archive: index-based links -> ids, weight from components.
+ * Every link is checked against the component list; any mismatch throws
+ * ArchiveError, because a wrong `c` does not fail — it silently weighs nothing.
+ */
+export function hydrateGraph(raw) {
+  if (!raw || !Array.isArray(raw.nodes) || !raw.nodes.length) throw new ArchiveError('no nodes')
+  if (!Array.isArray(raw.links)) throw new ArchiveError('no links array')
+  const components = archiveComponents(raw)
+  const declared = (raw.meta && raw.meta.linkWeights) || {}
+  const weights = {}
+  for (const k of components) {
+    const v = Number.isFinite(declared[k]) ? declared[k] : DEFAULT_LINK_WEIGHTS[k]
+    if (!Number.isFinite(v))
+      throw new ArchiveError(`link kind "${k}" has no weight (meta.linkWeights) and no default`)
+    weights[k] = v
+  }
+  const nodes = raw.nodes.map((n) => ({ ...n, url: n.url || TRACK_URL(n.id) }))
+  const ids = new Set(nodes.map((n) => n.id))
+  const endpoint = (v, i) => {
+    const id = typeof v === 'number' ? nodes[v] && nodes[v].id : v
+    if (!ids.has(id)) throw new ArchiveError(`link ${i} points at a track that is not in the archive (${v})`)
+    return id
+  }
+  const zero = components.map(() => 0)
+  const links = raw.links.map((l, i) => {
+    const s = endpoint(l.source, i)
+    const t = endpoint(l.target, i)
+    const c = l.c || (l.weight != null ? zero : null)
+    if (!c) throw new ArchiveError(`link ${i} has neither components nor weight`)
+    if (c.length !== components.length || !c.every(Number.isFinite))
+      throw new ArchiveError(
+        `link ${i} has c=${JSON.stringify(c)}, expected ${components.length} numbers [${components.join(', ')}]`
+      )
+    return { source: s, target: t, c: [...c], weight: l.weight != null ? l.weight : componentWeight(c, weights, components) }
+  })
+  if (links.length && !links.some((l) => l.weight > 0))
+    throw new ArchiveError('no link carries any weight: the walk would have no paths')
+  return {
+    nodes,
+    links,
+    genres: raw.genres || [],
+    meta: { ...(raw.meta || {}), components, linkWeights: weights },
+  }
+}
+
+/** Weight of a component vector `c` under per-kind weights `w`. */
+export function componentWeight(c, w = DEFAULT_LINK_WEIGHTS, components = COMPONENTS_BY_FORMAT[2]) {
+  let sum = 0
+  for (let i = 0; i < components.length; i++) sum += (c[i] || 0) * (w[components[i]] || 0)
+  return sum
+}
+
+/**
+ * What an archive is, in one object — for the panel, the scripts and CI.
+ * Throws ArchiveError exactly when hydrateGraph would.
+ */
+export function describeArchive(raw) {
+  const g = hydrateGraph(raw)
+  return {
+    format: g.meta.format ?? null,
+    components: g.meta.components,
+    linkWeights: g.meta.linkWeights,
+    tracks: g.nodes.length,
+    links: g.links.length,
+    declaredLinks: g.meta.edges ?? null,
+    updated: g.meta.updated ?? null,
+  }
 }
 
 async function fetchJson(url, timeoutMs) {
@@ -78,7 +181,8 @@ export async function loadArchive({ remote, local = LOCAL_GRAPH_URL, timeoutMs =
   for (const a of attempts) {
     try {
       const raw = await fetchJson(a.url, timeoutMs)
-      if (!raw || !Array.isArray(raw.nodes) || !raw.nodes.length) throw new Error('empty archive')
+      // Throws ArchiveError for an archive this radio cannot read: better the
+      // bundled snapshot, said out loud, than the live one walked wrong.
       const graph = hydrateGraph(raw)
       return {
         graph,
@@ -86,10 +190,13 @@ export async function loadArchive({ remote, local = LOCAL_GRAPH_URL, timeoutMs =
         source: a.source,
         notice:
           a.source === 'local' && lastErr
-            ? 'live archive unreachable — using the bundled snapshot'
+            ? lastErr instanceof ArchiveError
+              ? 'live archive in a shape this version cannot walk — using the bundled snapshot'
+              : 'live archive unreachable — using the bundled snapshot'
             : '',
       }
     } catch (e) {
+      if (e instanceof ArchiveError) console.warn(`archive at ${a.url} refused: ${e.message}`)
       lastErr = e
     }
   }

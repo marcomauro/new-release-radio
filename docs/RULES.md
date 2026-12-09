@@ -39,12 +39,18 @@ So adding a rule never means touching the engine.
 ```
 
 **Which links are paths.** A link of the Atlas graph carries its components
-`c = [artist, primary, secondary, playlist]`. The walk weighs them with
-`ruleset.links` — or, when that is `null` (the default, Flow and Smooth), with the
-Atlas's own `meta.linkWeights`, so the radio walks the same graph the map draws.
+`c`, one count per kind of link, in the order the archive declares
+(`index.meta.components`; format 3: `[artist, primary, secondary]`, format 2
+added `playlist`). The walk weighs them with `ruleset.links` — or, when that is
+`null` (the default, Flow and Smooth), with the Atlas's own `meta.linkWeights`,
+so the radio walks the same graph the map draws. A kind the ruleset does not
+name also takes the Atlas's weight, so a kind added to the Atlas later is walked
+by every preset; a kind the ruleset names but the archive lacks is ignored.
+Always go through `linkKindsFor(index)` / `linkWeightsFor(index, ruleset)` in
+`rules.js`, never a fixed index into `c`.
 A kind set to 0 is not a path at all: a link made only of that kind does not
 enter the candidate pool. Deep dive leans on shared artists, Drift on shared
-genres and playlists, which is what makes them cross the map differently. The
+genres, which is what makes them cross the map differently. The
 caption names the kind that carried the most weight under the rules in force.
 
 If **nothing** survives the filter in the neighbourhood, the same procedure runs
@@ -88,9 +94,10 @@ the five mood parameters `energy`, `valence`, `danceability`, `acousticness`,
 `instrumentalness` (0–1). Fields marked optional in the Atlas schema can be
 missing — **always guard** (`if (cand.bpm == null) return 0.5`).
 
-Neighbour entries are `{ id, w, c }` where `c = [artist, primary, secondary,
-playlist]` are the link components: a rule can tell *why* two tracks are linked,
-not just how strongly.
+Neighbour entries are `{ id, w, c }` where `c` are the link components, in the
+order of `index.meta.components`: a rule can tell *why* two tracks are linked,
+not just how strongly. Look a kind up by name
+(`c[index.meta.components.indexOf('artist')]`), never by position.
 
 ---
 
