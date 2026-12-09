@@ -14,8 +14,11 @@
 
      node scripts/rules_check.mjs            # assert
      node scripts/rules_check.mjs --table    # also print the numbers
+     node scripts/rules_check.mjs --graph /path/to/graph.json
 
-   Runs on the vendored archive (public/graph.json), no browser.
+   Runs on the vendored archive (public/graph.json) by default, no browser. The
+   link sliders are the archive's own kinds of link, so a kind the Atlas adds or
+   drops is checked (or no longer checked) without touching this file.
    -------------------------------------------------------------------------- */
 
 import { readFileSync } from 'node:fs'
@@ -23,10 +26,12 @@ import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import { hydrateGraph, buildIndex } from '../src/core/graph.js'
 import { createStation } from '../src/core/walker.js'
-import { DEFAULT_RULESET, PRESETS, genreRunCapFor } from '../src/core/rules.js'
+import { DEFAULT_RULESET, PRESETS, genreRunCapFor, linkKindsFor } from '../src/core/rules.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const index = buildIndex(hydrateGraph(JSON.parse(readFileSync(resolve(here, '..', 'public/graph.json'), 'utf8'))))
+const gi = process.argv.indexOf('--graph')
+const graphPath = gi > 0 ? resolve(process.argv[gi + 1]) : resolve(here, '..', 'public/graph.json')
+const index = buildIndex(hydrateGraph(JSON.parse(readFileSync(graphPath, 'utf8'))))
 const table = process.argv.includes('--table')
 
 const SEEDS = index.nodes.filter((_, i) => i % 53 === 0).slice(0, 20)
@@ -35,7 +40,7 @@ const MOOD = ['energy', 'valence', 'danceability', 'acousticness', 'instrumental
 
 /** Walk STEPS from every seed and measure what the controls claim to change. */
 function measure(rs) {
-  const m = { steps: 0, kinds: {}, genreChanges: 0, maxRun: 0, mood: 0, era: 0, degree: 0, bridging: 0, revisit: 0, back: 0, seedOk: 0, maxCredit: 0, relaxed: 0 }
+  const m = { steps: 0, kinds: {}, genreChanges: 0, maxRun: 0, overRun: 0, mood: 0, era: 0, degree: 0, bridging: 0, revisit: 0, back: 0, seedOk: 0, maxCredit: 0, relaxed: 0 }
   for (const seed of SEEDS) {
     const st = createStation({ index, ruleset: rs, seedNode: seed, lookahead: 1 })
     if (st.current && st.current.id === seed.id) m.seedOk++
@@ -56,6 +61,7 @@ function measure(rs) {
       m.maxCredit = Math.max(m.maxCredit, ...credits.values())
       if (n.genre !== prev.genre) {
         m.genreChanges++
+        if (run > rs.targets.genreRun) m.overRun++
         run = 1
       } else m.maxRun = Math.max(m.maxRun, ++run)
       m.mood += MOOD.reduce((s, d) => s + Math.abs((n[d] ?? 0.5) - (prev[d] ?? 0.5)), 0) / MOOD.length
@@ -70,15 +76,15 @@ function measure(rs) {
     }
   }
   const per = (v) => v / m.steps
+  const kinds = {}
+  for (const k of KINDS) kinds[k.stat] = per(m.kinds[k.stat] || 0)
   return {
-    artist: per(m.kinds.artist || 0),
-    genre: per(m.kinds.genre || 0),
-    genre2: per(m.kinds.genre2 || 0),
-    playlist: per(m.kinds.playlist || 0),
+    ...kinds,
     jump: per(m.kinds.jump || 0),
     back: per(m.back),
     genreChange: per(m.genreChanges),
     maxRun: m.maxRun,
+    overRun: per(m.overRun),
     maxCredit: m.maxCredit,
     relaxed: per(m.relaxed),
     mood: per(m.mood),
@@ -90,10 +96,27 @@ function measure(rs) {
   }
 }
 
+// The caption kind each link kind produces (walker.js explainLink).
+const STAT = { artist: 'artist', primary: 'genre', secondary: 'genre2', playlist: 'playlist' }
+const KINDS = linkKindsFor(index).map((k) => ({ ...k, stat: STAT[k.id] || k.id }))
+
 const D = DEFAULT_RULESET
 const w = (id, v) => ({ ...D, weights: { ...D.weights, [id]: v } })
 const links = (l) => ({ ...D, links: l })
 const stretch = (g) => ({ ...D, targets: { ...D.targets, genreRun: g }, limits: { ...D.limits, genreRunMax: genreRunCapFor(g) } })
+
+/** One case per kind of link in the archive: that kind off, then dominant. */
+function linkCases() {
+  const atlas = Object.fromEntries(KINDS.map((k) => [k.id, index.meta.linkWeights[k.id]]))
+  return KINDS.map((k) => [
+    `Link · ${k.label.toLowerCase()}`,
+    links({ ...atlas, [k.id]: 0 }),
+    links({ ...atlas, [k.id]: 5 }),
+    k.stat,
+    +1,
+    k.id === 'artist' ? 0.4 : 0.2,
+  ])
+}
 
 // [control, low ruleset, high ruleset, statistic, direction, minimum change]
 const CASES = [
@@ -101,12 +124,12 @@ const CASES = [
   ['Memory (window)', { ...D, window: 1 }, { ...D, window: 6 }, 'back', +1, 0.1],
   ['Genre stretch', stretch(1), stretch(14), 'genreChange', -1, 0.3],
   ['Genre stretch reaches long runs', stretch(4), stretch(14), 'maxRun', +1, 4],
-  ['Link · shared artist', links({ artist: 0, primary: 1.2, secondary: 0.6, playlist: 0.3 }), links({ artist: 5, primary: 1.2, secondary: 0.6, playlist: 0.3 }), 'artist', +1, 0.4],
-  ['Link · same genre', links({ artist: 3, primary: 0, secondary: 0.6, playlist: 0.3 }), links({ artist: 3, primary: 5, secondary: 0.6, playlist: 0.3 }), 'genre', +1, 0.2],
-  ['Link · shared genre', links({ artist: 3, primary: 1.2, secondary: 0, playlist: 0.3 }), links({ artist: 3, primary: 1.2, secondary: 5, playlist: 0.3 }), 'genre2', +1, 0.2],
-  ['Link · same playlist', links({ artist: 3, primary: 1.2, secondary: 0.6, playlist: 0 }), links({ artist: 3, primary: 1.2, secondary: 0.6, playlist: 5 }), 'playlist', +1, 0.2],
+  ...linkCases(),
   ['Graph affinity', w('affinity', 0), w('affinity', 1.5), 'artist', +1, 0.2],
-  ['Genre inertia', w('genreInertia', 0), w('genreInertia', 1.5), 'maxRun', -1, 1],
+  // Stretches that outlast the target genre run. Not the longest one: since the
+  // Atlas links same-genre tracks by mood (format 3) a rare run still reaches
+  // the cap at full inertia, while the long runs as a whole all but vanish.
+  ['Genre inertia', w('genreInertia', 0), w('genreInertia', 1.5), 'overRun', -1, 0.02],
   ['Mood continuity', w('moodContinuity', 0), w('moodContinuity', 1.5), 'mood', -1, 0.02],
   ['Exploration', w('freshness', 0), w('freshness', 1.5), 'revisit', -1, 0.02],
   ['Centrality', w('centrality', 0), w('centrality', 1.5), 'degree', +1, 0.05],

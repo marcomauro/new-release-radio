@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react'
-import { PRESETS, SCORERS, CONSTRAINTS, LINK_KINDS, presetById, genreRunCapFor } from '../core/rules.js'
+import { PRESETS, SCORERS, CONSTRAINTS, presetById, genreRunCapFor, linkKindsFor, linkWeightsFor } from '../core/rules.js'
 import { searchTracks, archiveDuration, REMOTE_GRAPH_URL } from '../core/graph.js'
 import { gColor, gLabel } from '../theme.js'
 import { CAPS } from '../providers/index.js'
@@ -55,8 +55,13 @@ export default function Panel({ radio, onClose }) {
     () => (index ? [...index.byGenre.entries()].sort((a, b) => b[1].length - a[1].length) : []),
     [index]
   )
-  // The link weights in force: the ruleset's own, else the Atlas's.
-  const links = rs.links || (index && index.meta.linkWeights) || {}
+  // The kinds of link of this archive, and the weights in force for each: the
+  // ruleset's own, else the Atlas's — the same numbers the walk uses.
+  const kinds = useMemo(() => linkKindsFor(index), [index])
+  const links = useMemo(() => {
+    const lw = linkWeightsFor(index, rs)
+    return Object.fromEntries(kinds.map((k, i) => [k.id, lw[i]]))
+  }, [index, rs, kinds])
 
   // Every hand-made change marks the ruleset as tuned: it keeps the preset's
   // name, says it is no longer the preset, and is saved whole.
@@ -182,7 +187,7 @@ export default function Panel({ radio, onClose }) {
             weight; at 0 that kind of link is not a path at all.
             {rs.links ? '' : ' These are the Atlas’s own weights, the ones the map is drawn with.'}
           </p>
-          {LINK_KINDS.map((k) => (
+          {kinds.map((k) => (
             <Slider
               key={k.id}
               name={k.label}

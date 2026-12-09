@@ -6,10 +6,20 @@ script updates the copy that ships with the build, which is what answers when
 the network (or the Atlas deploy) is not there — and what makes the PWA work
 offline.
 
-    python3 scripts/sync_graph.py                       # sibling checkout, else the live URL
+    python3 scripts/sync_graph.py                       # the live Atlas (what the app fetches)
     python3 scripts/sync_graph.py --from ../new-release-atlas/public/graph.json
     python3 scripts/sync_graph.py --url https://marcomauro.github.io/new-release-atlas/graph.json
     python3 scripts/sync_graph.py --check               # verify only, non-zero on drift
+
+The live Atlas comes first. A sibling checkout is used only with --from, or
+when the network is not there (with a warning): a local clone that has not
+been pulled is an OLD archive, and it once was — 18 commits and one format
+behind the map.
+
+Before a new snapshot is kept it must pass scripts/archive_check.mjs, which
+runs it through the radio's own loader and walker. If it does not, the
+previous snapshot is restored: an archive the radio cannot walk is never
+vendored. (Needs `node` on the PATH; without it the check is skipped, loudly.)
 
 Standard library only, like the Atlas pipeline it mirrors.
 """
@@ -19,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import urllib.request
 
@@ -52,7 +63,25 @@ def validate(raw):
     link = raw["links"][0] if raw["links"] else None
     if link and "c" not in link and "weight" not in link:
         raise ValueError("links carry neither components nor weight")
+    sizes = {len(l["c"]) for l in raw["links"] if "c" in l}
+    if len(sizes) > 1:
+        raise ValueError(f"links carry components of different lengths {sorted(sizes)}")
     return raw
+
+
+def radio_can_walk(path):
+    """Run the radio's own archive check on `path`. None = could not run it."""
+    node = shutil.which("node")
+    if not node:
+        return None
+    r = subprocess.run(
+        [node, os.path.join(HERE, "archive_check.mjs"), "--graph", path],
+        capture_output=True, text=True,
+    )
+    print("\n".join("  " + ln for ln in r.stdout.strip().splitlines()))
+    if r.returncode and r.stderr.strip():
+        print("  " + r.stderr.strip().splitlines()[-1])
+    return r.returncode == 0
 
 
 def load_source(path=None, url=None):
@@ -62,12 +91,17 @@ def load_source(path=None, url=None):
     if url:
         with urllib.request.urlopen(url, timeout=30) as r:  # noqa: S310 - fixed https URL
             return validate(json.loads(r.read().decode("utf-8"))), url
-    for candidate in SIBLINGS:
-        if os.path.exists(candidate):
-            with open(candidate, encoding="utf-8") as fh:
-                return validate(json.load(fh)), os.path.normpath(candidate)
-    with urllib.request.urlopen(LIVE_URL, timeout=30) as r:  # noqa: S310
-        return validate(json.loads(r.read().decode("utf-8"))), LIVE_URL
+    try:
+        with urllib.request.urlopen(LIVE_URL, timeout=30) as r:  # noqa: S310
+            return validate(json.loads(r.read().decode("utf-8"))), LIVE_URL
+    except OSError as exc:
+        for candidate in SIBLINGS:
+            if os.path.exists(candidate):
+                print(f"! live Atlas unreachable ({exc}); using the sibling checkout,")
+                print("  which is only as current as its last `git pull`")
+                with open(candidate, encoding="utf-8") as fh:
+                    return validate(json.load(fh)), os.path.normpath(candidate)
+        raise
 
 
 def archive_line(meta, genres):
@@ -117,10 +151,23 @@ def main():
         print(f"FAIL  could not read a valid archive: {exc}")
         return 1
 
-    if os.path.exists(TARGET):
+    had_previous = os.path.exists(TARGET)
+    if had_previous:
         shutil.copy2(TARGET, TARGET + ".bak")
     with open(TARGET, "w", encoding="utf-8") as fh:
         json.dump(raw, fh, ensure_ascii=False, separators=(",", ":"))
+
+    print(f"checking {origin} with the radio's own loader and walker")
+    walks = radio_can_walk(TARGET)
+    if walks is None:
+        print("  ! node not found: the archive was NOT checked against the walker")
+    elif not walks:
+        if had_previous:
+            shutil.copy2(TARGET + ".bak", TARGET)
+            print("FAIL  the radio cannot walk this archive; previous snapshot restored")
+        else:
+            print("FAIL  the radio cannot walk this archive")
+        return 1
 
     meta = raw["meta"]
     print(f"synced from {origin}")

@@ -37,8 +37,9 @@ export const DEFAULT_RULESET = {
   // Which kinds of link the walk follows, and how hard: the weight of a link is
   // Σ components × these numbers, exactly as the Atlas weighs it on the map.
   // null = the Atlas's own weights (graph.json meta.linkWeights), so the radio
-  // walks the same graph the map draws. Only the ratios matter: affinity is
-  // normalised per step. A kind set to 0 is not a path at all.
+  // walks the same graph the map draws; a kind left out here also takes the
+  // Atlas's weight. Only the ratios matter: affinity is normalised per step. A
+  // kind set to 0 is not a path at all.
   links: null,
 
   // How many recently played tracks seed the candidate pool, and how fast
@@ -95,7 +96,7 @@ export const PRESETS = [
     blurb: 'stays close: same artists, same corner of the archive',
     window: 2,
     temperature: 0.12,
-    links: { artist: 4.5, primary: 1.5, secondary: 0.3, playlist: 0.1 },
+    links: { artist: 4.5, primary: 1.5, secondary: 0.3 },
     weights: { ...DEFAULT_RULESET.weights, affinity: 1.4, genreInertia: 0.6, freshness: 0.1, bridge: 0 },
     limits: { ...DEFAULT_RULESET.limits, artistGap: 6, artistMaxInWindow: 3, genreRunMax: 15 },
     targets: { ...DEFAULT_RULESET.targets, genreRun: 10 },
@@ -107,7 +108,7 @@ export const PRESETS = [
     blurb: 'crosses the archive: bridges, new genres, wider jumps',
     window: 4,
     temperature: 0.45,
-    links: { artist: 1.2, primary: 0.6, secondary: 1.2, playlist: 1.0 },
+    links: { artist: 1.2, primary: 0.6, secondary: 1.2 },
     weights: { ...DEFAULT_RULESET.weights, affinity: 0.7, genreInertia: 0.1, freshness: 0.6, bridge: 0.5, centrality: 0 },
     limits: { ...DEFAULT_RULESET.limits, artistGap: 20, genreRunMax: 3 },
     targets: { ...DEFAULT_RULESET.targets, genreRun: 2 },
@@ -131,13 +132,41 @@ export const PRESETS = [
 
 export const presetById = (id) => PRESETS.find((p) => p.id === id) || DEFAULT_RULESET
 
-/** The link kinds, in the order of a link's components `c`. */
+/**
+ * What the radio knows how to SAY about each kind of link. Which kinds exist,
+ * and in which order they sit in a link's `c`, is the archive's business
+ * (graph.js resolves it into `index.meta.components`); a kind the Atlas adds
+ * that is not listed here still works, under a generic label.
+ */
 export const LINK_KINDS = [
   { id: 'artist', label: 'Shared artist', describe: 'the two tracks share an artist (lead or featured)' },
-  { id: 'primary', label: 'Same genre', describe: 'same primary genre' },
+  { id: 'primary', label: 'Same genre', describe: 'same primary genre, and the closest in mood' },
   { id: 'secondary', label: 'Shared genre', describe: 'a secondary genre in common — the way across genres' },
-  { id: 'playlist', label: 'Same playlist', describe: 'released in the same New Release playlist' },
+  { id: 'playlist', label: 'Same playlist', describe: 'released in the same New Release playlist (archives before format 3)' },
 ]
+
+/** The kinds of link of THIS archive, in `c` order, each with its labels. */
+export function linkKindsFor(index) {
+  const ids = (index && index.meta && index.meta.components) || LINK_KINDS.map((k) => k.id)
+  return ids.map(
+    (id) => LINK_KINDS.find((k) => k.id === id) || { id, label: `Link · ${id}`, describe: `a "${id}" link of the Atlas graph` }
+  )
+}
+
+/**
+ * The per-kind link weights in force, in `c` order: the ruleset's own where it
+ * sets one, the Atlas's (meta.linkWeights) for every kind it does not. A kind
+ * the Atlas introduces later therefore walks at the Atlas's weight even in a
+ * preset or a ruleset tuned before it existed; a kind the ruleset names but
+ * the archive does not have is simply not there.
+ */
+export function linkWeightsFor(index, ruleset) {
+  const atlas = (index && index.meta && index.meta.linkWeights) || {}
+  const own = (ruleset && ruleset.links) || {}
+  return linkKindsFor(index).map((k) =>
+    Number.isFinite(own[k.id]) ? own[k.id] : Number.isFinite(atlas[k.id]) ? atlas[k.id] : 0
+  )
+}
 
 /**
  * After the walk has stayed `genreRun` tracks in one genre it starts to prefer
@@ -163,12 +192,18 @@ export function normalizeRuleset(saved) {
     return out
   }
   const top = nums(saved, { window: base.window, windowDecay: base.windowDecay, temperature: base.temperature, shortlist: base.shortlist })
-  const linkBase = base.links || { artist: 0, primary: 0, secondary: 0, playlist: 0 }
+  // Link weights are kept for every kind saved, known to this build or not: the
+  // archive decides which kinds exist (see linkWeightsFor).
+  const links = (from) => {
+    const out = {}
+    for (const [k, v] of Object.entries(from)) if (Number.isFinite(v)) out[k] = v
+    return out
+  }
   return {
     ...base,
     ...top,
     custom: saved.custom === true,
-    links: saved.links && typeof saved.links === 'object' ? nums(saved.links, linkBase) : base.links,
+    links: saved.links && typeof saved.links === 'object' ? links(saved.links) : base.links,
     weights: nums(saved.weights, base.weights),
     limits: nums(saved.limits, base.limits),
     targets: nums(saved.targets, base.targets),

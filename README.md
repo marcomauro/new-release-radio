@@ -2,14 +2,14 @@
 
 An **endless radio** over the [New Release Atlas](https://marcomauro.github.io/new-release-atlas/)
 archive. It starts from one track and keeps walking the music graph — shared
-artist, shared genre, same playlist — deciding the next track one step at a
+artist, same genre and close in mood, shared genre — deciding the next track one step at a
 time. No playlist, no end: a station that plays the archive the way it is
 actually connected.
 
 The map is the other project. Here there is **no graph on screen**: just the
 cover of what is playing, its title, and one line saying why the walk chose it.
 
-Archive: **1055 tracks · 9739 links · 12 genres** (playlists #1–#49 + 1 extra, updated 2026-10-26).
+Archive: **1103 tracks · 6679 links · 12 genres** (playlists #1–#52 + 1 extra, updated 2026-11-23).
 
 ---
 
@@ -20,8 +20,8 @@ Archive: **1055 tracks · 9739 links · 12 genres** (playlists #1–#49 + 1 extr
   construction and every step can react to what you just heard (and to what you
   skipped).
 - **Rules, in one file.** Which track comes next is decided by *which links are
-  paths* (shared artist, same genre, shared genre, same playlist — weighted as
-  the Atlas weighs them, or as you tune them), *constraints* (hard: no repeats,
+  paths* (the Atlas's own kinds of link: today shared artist, same genre,
+  shared genre — weighted as the Atlas weighs them, or as you tune them), *constraints* (hard: no repeats,
   artist spacing) and *scorers* (soft: graph affinity, genre inertia, mood and
   tempo continuity, exploration…), all in
   [`src/core/rules.js`](src/core/rules.js). See [`docs/RULES.md`](docs/RULES.md).
@@ -66,6 +66,7 @@ node scripts/walk.mjs -n 40                 # 40 steps of the default station
 node scripts/walk.mjs -n 200 --preset drift --explain
 node scripts/walk.mjs -n 500 --stats-only   # repeats, artist spread, genre runs
 node scripts/rules_check.mjs --table        # does every panel control move the walk?
+node scripts/archive_check.mjs --live       # can this build walk what the Atlas publishes?
 ```
 
 Same seed + same preset + same archive = the same walk, every time.
@@ -220,21 +221,57 @@ Without the redirect registered, YouTube still works: only Connect needs it.
 ## Data
 
 The radio does not own any data. It reads the `graph.json` published by New
-Release Atlas — the same compact "format 2" the map uses: nodes are tracks,
-links carry their components `c = [artist, primary, secondary, playlist]` so the
-walk can tell *why* two tracks are connected, and `meta.linkWeights` gives the
-default weight of each kind of link.
+Release Atlas — the same compact file the map uses: nodes are tracks, links
+carry their components `c` (one count per kind of link) so the walk can tell
+*why* two tracks are connected, and `meta.linkWeights` gives the default weight
+of each kind.
+
+**The map's revisions are inherited, not copied.** Which kinds of link exist,
+how the Atlas builds them and how it weighs them are the Atlas's decisions; the
+radio reads them from the archive at runtime:
+
+| Atlas format | `c` | since |
+| --- | --- | --- |
+| 2 | `[artist, primary, secondary, playlist]` | — |
+| 3 | `[artist, primary, secondary]` — same-genre links are the closest in mood, "same playlist" is no longer a link | Dec 2026 |
+
+The component list comes from `meta.components` when the archive declares it,
+else from `meta.format` (`COMPONENTS_BY_FORMAT` in
+[`src/core/graph.js`](src/core/graph.js)). A new Atlas revision that re-links
+the map (different neighbours, different weights, new playlists) needs nothing
+here; one that changes the *shape* of a link needs either `meta.components` in
+the Atlas or one line in that table. The panel's link sliders, the walk, the
+"why it played" caption and `rules_check.mjs` all follow the archive's kinds.
+
+What the radio will not do is walk an archive it does not understand. Format 3
+reached the live Atlas before the radio knew it, and for a while every step was
+a "jump across the archive" — loaded, playing, and no longer walking the map,
+with nothing failing anywhere. Now:
+
+- **at runtime** an archive with an unknown format, or links that do not match
+  its components, is refused and the bundled snapshot plays instead, with a
+  notice saying why;
+- **`scripts/archive_check.mjs`** runs an archive through the radio's own loader
+  and walker and fails unless every kind of link occurs and every preset stays
+  on the graph (< 2 % jumps);
+- **CI** runs it against the live Atlas on every deploy, **every day**, and on
+  an `atlas-updated` dispatch the Atlas can send after its own deploy — so a
+  change to the map that the radio cannot follow is a failed workflow (and
+  GitHub's failure e-mail) the same day.
 
 ```bash
-python3 scripts/sync_graph.py                    # sibling checkout, else the live URL
+python3 scripts/sync_graph.py                    # the live Atlas (what the app fetches)
 python3 scripts/sync_graph.py --from ../new-release-atlas/public/graph.json
 python3 scripts/sync_graph.py --check            # validate the snapshot (CI does this)
+node scripts/archive_check.mjs --live            # the contract, against the live Atlas
 ```
 
 `sync_graph.py` is standard-library only, validates before writing, keeps a
-`.bak`, and updates the `Archive:` line in this README so the numbers never drift
-from the data. CI refreshes the snapshot on every deploy and weekly, so the
-offline copy does not go stale on its own.
+`.bak`, refuses (and rolls back) a snapshot that `archive_check.mjs` rejects, and
+updates the `Archive:` line in this README so the numbers never drift from the
+data. It reads a sibling checkout only with `--from` or when offline: a clone
+that has not been pulled is an old archive. CI refreshes the snapshot on every
+deploy and daily, so the offline copy does not go stale on its own.
 
 To add tracks, add a playlist **to the Atlas** — the radio picks it up on the
 next load.
@@ -292,6 +329,7 @@ new-release-radio/
 │   ├── sync_graph.py              # refresh + validate the snapshot
 │   ├── walk.mjs                   # run the walk in the terminal
 │   ├── rules_check.mjs            # every panel control must move the walk
+│   ├── archive_check.mjs          # can the radio walk this Atlas archive?
 │   ├── net_tests.mjs              # the radio on a network that comes and goes
 │   ├── fit_tests.mjs              # the layout at eleven window sizes
 │   └── make_icons.mjs             # re-render the PNG icons from one SVG source

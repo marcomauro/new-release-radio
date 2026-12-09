@@ -29,7 +29,7 @@
    Rules live in core/rules.js. Nothing in here knows what a genre is.
    -------------------------------------------------------------------------- */
 
-import { DEFAULT_RULESET, LINK_KINDS, activeScorers, scoreCandidate, CONSTRAINTS } from './rules.js'
+import { DEFAULT_RULESET, activeScorers, scoreCandidate, CONSTRAINTS, linkKindsFor, linkWeightsFor } from './rules.js'
 
 /* --- deterministic RNG ---------------------------------------------------- */
 
@@ -142,16 +142,17 @@ function makeContext(state, index, ruleset) {
 }
 
 /**
- * The per-kind link weights in force: the ruleset's own, else the Atlas's
- * (graph.json meta.linkWeights). An array in component order, for speed.
+ * The per-kind link weights in force, in the archive's component order: the
+ * ruleset's own, else the Atlas's (graph.json meta.linkWeights).
  */
-function linkWeightsOf(index, ruleset) {
-  const w = ruleset.links || (index.meta && index.meta.linkWeights) || {}
-  return LINK_KINDS.map((k) => (Number.isFinite(w[k.id]) ? w[k.id] : 0))
-}
+const linkWeightsOf = (index, ruleset) => linkWeightsFor(index, ruleset)
 
 /** Weight of a neighbour entry under the link weights in force. */
-const linkWeight = (nb, lw) => nb.c[0] * lw[0] + nb.c[1] * lw[1] + nb.c[2] * lw[2] + nb.c[3] * lw[3]
+function linkWeight(nb, lw) {
+  let sum = 0
+  for (let i = 0; i < lw.length; i++) sum += nb.c[i] * lw[i]
+  return sum
+}
 
 /**
  * Affinity of every reachable track to the recent window: the sum of the link
@@ -213,12 +214,9 @@ function explainLink(index, windowNodes, to, topRule, lw) {
   // the first one present: with shared artists turned down, a link that is
   // also a same-genre link was taken for its genre.
   let best = -1
-  for (let i = 0; i < 4; i++) if (link.c[i] * lw[i] > 0 && (best < 0 || link.c[i] * lw[i] > link.c[best] * lw[best])) best = i
-  const artist = best === 0
-  const primary = best === 1
-  const secondary = best === 2
-  const playlist = best === 3
-  if (artist) {
+  for (let i = 0; i < lw.length; i++) if (link.c[i] * lw[i] > 0 && (best < 0 || link.c[i] * lw[i] > link.c[best] * lw[best])) best = i
+  const kind = best >= 0 ? linkKindsFor(index)[best].id : null
+  if (kind === 'artist') {
     const names = shared(via.artists || [via.artist], to.artists || [to.artist])
     return {
       kind: 'artist',
@@ -226,8 +224,8 @@ function explainLink(index, windowNodes, to, topRule, lw) {
       rule: topRule,
     }
   }
-  if (primary) return { kind: 'genre', text: `same genre · ${to.genre}${tail}`, rule: topRule }
-  if (secondary) {
+  if (kind === 'primary') return { kind: 'genre', text: `same genre · ${to.genre}${tail}`, rule: topRule }
+  if (kind === 'secondary') {
     const g = shared(via.genres || [], to.genres || [])
     return {
       kind: 'genre2',
@@ -235,7 +233,7 @@ function explainLink(index, windowNodes, to, topRule, lw) {
       rule: topRule,
     }
   }
-  if (playlist) {
+  if (kind === 'playlist') {
     const p = shared(via.playlists || [], to.playlists || [])
     return {
       kind: 'playlist',
@@ -243,6 +241,8 @@ function explainLink(index, windowNodes, to, topRule, lw) {
       rule: topRule,
     }
   }
+  // A kind the Atlas added after this build: still a link, named as the archive names it.
+  if (kind) return { kind, text: `${kind} link${tail}`, rule: topRule }
   return { kind: 'link', text: `graph link${tail}`, rule: topRule }
 }
 

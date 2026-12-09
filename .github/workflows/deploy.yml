@@ -6,10 +6,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  # The archive changes when a new playlist lands in New Release Atlas; a weekly
-  # rebuild keeps the offline snapshot from going stale on its own.
+  # The archive changes whenever the Atlas is rebuilt — a new playlist, or a new
+  # way of linking the map. A daily run re-checks that the radio can still walk
+  # what the Atlas publishes (and fails, with GitHub's failure e-mail, the day it
+  # cannot) and keeps the offline snapshot current.
   schedule:
-    - cron: '17 6 * * 1'
+    - cron: '17 6 * * *'
+  # The Atlas can ping this workflow right after its own deploy, so a change to
+  # the map is checked within minutes instead of by the next daily run:
+  #   gh api repos/marcomauro/new-release-radio/dispatches -f event_type=atlas-updated
+  repository_dispatch:
+    types: [atlas-updated]
 
 permissions:
   contents: read
@@ -27,6 +34,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Node comes before the refresh: sync_graph.py runs the radio's own loader
+      # and walker on the new archive and keeps it only if the radio walks it.
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -41,13 +56,15 @@ jobs:
 
       # The snapshot must be a valid archive before it ships, refreshed or not.
       - name: Validate archive snapshot
-        run: python scripts/sync_graph.py --check --no-readme
+        run: |
+          python scripts/sync_graph.py --check --no-readme
+          node scripts/archive_check.mjs
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: npm
+      # Is what the app fetches at runtime something this build can walk? Not
+      # best effort: when the Atlas changes the shape of the graph, this is the
+      # step that says so — before anyone hears a radio that only jumps.
+      - name: Live archive contract
+        run: node scripts/archive_check.mjs --live
 
       # The walk must still walk: 120 steps over the shipped archive, no deps.
       - name: Walk smoke test
