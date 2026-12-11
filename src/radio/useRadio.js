@@ -778,10 +778,19 @@ export function useRadio() {
         }
         return
       }
-      if (provider.adopt) provider.adopt(snap.ref)
-      expectedRef.current = snap.ref
+      // What is on air may be a relinked version of the walk's own track — the
+      // id Spotify plays in this market, not the archive's. Learn the walk's
+      // current and next tracks first, then read the ref in archive terms.
+      let onAir = snap.ref
+      if (provider.prime && provider.canonicalRef && station.current) {
+        await provider.prime([station.current, ...station.upNext(2).map((u) => u.node)])
+        if (!alive) return
+        onAir = provider.canonicalRef(onAir)
+      }
+      if (provider.adopt) provider.adopt(onAir)
+      expectedRef.current = onAir
       if (snap.artwork) setCover(snap.artwork)
-      const id = provider.trackIdFromRef ? provider.trackIdFromRef(snap.ref) : null
+      const id = provider.trackIdFromRef ? provider.trackIdFromRef(onAir) : null
       const node = id ? archive.index.node(id) : null
       if (node) {
         if (!station.current || station.current.id !== node.id) station.jumpTo(node.id, 'device')

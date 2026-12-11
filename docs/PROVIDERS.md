@@ -45,6 +45,8 @@ version):
 | `setVolume(0..100)` | – | with `CAPS.VOLUME` |
 | `listOutputs()` / `outputs()` / `currentOutput()` / `selectOutput(id)` | – | with `CAPS.OUTPUTS`: the device pill in the top bar is built from these, so a new platform gets it for free. Return `{ id, name, kind, active, volume, supportsVolume }`. |
 | `adopt(ref)` | – | take over a session that is already playing, without sending a play command |
+| `prime(tracks)` | – | learn how the platform will report these tracks (see "Refs are archive refs" below); the engine calls it before adopting a session already on air |
+| `canonicalRef(ref)` | – | a ref as the platform reports it, in archive terms (the inverse of any relinking) |
 | `mount(el)` / `unmount()` | – | for platforms that need a DOM host (iframes). **Assume the host element can be replaced**: Spotify's iFrame API swaps it for its own `<iframe>`, which is why the UI hands over a child inside a styled cage rather than a styled element. |
 | `artwork(track)` | – | `{ url, fallback }` or `null`, with `CAPS.ARTWORK` |
 | `teardown()` | – | called when the user switches provider |
@@ -181,3 +183,17 @@ That is the whole integration. The provider chip, the panel entry, the device
 list, the seek behaviour and the artwork path all follow from `caps` and
 `extras`. `preferredProviderId()` in the same file decides which one starts on
 load — add your rule there if the new platform should win.
+
+## Refs are archive refs
+
+Every ref the engine sees — from `poll()`, `queuedRefs()`, `resolve()` — must
+name the track **as the archive does**. A platform that swaps ids has to map
+them back. Spotify does: *track relinking* plays another release of the same
+song in the listener's market and reports that id in the player, the queue and
+the history — about half the archive on a real account. Unmapped, a relinked
+track on air looked to the engine like something it had not chosen and not in
+the archive: "the stream ran out", the walk jumped two steps and a `play` cut
+the track. `providers/spotify/connect.js` learns the version that plays here
+from `GET /tracks/{id}?market=from_token` for every track it starts or queues,
+queues that version, and maps it back (`archiveRefOf`). `net_tests.mjs` cases
+27 and 28 run a catalogue that relinks every track.
