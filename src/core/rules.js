@@ -24,6 +24,11 @@
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v)
 const MOOD_DIMS = ['energy', 'valence', 'danceability', 'acousticness', 'instrumentalness']
+// Mean gap across MOOD_DIMS at which Mood continuity scores 0. As 1 − gap, the
+// score of a linked candidate sat between 0.80 and 0.99 nine times in ten: the
+// slider used a fifth of its range, and any other rule that made the walk
+// smoother (graph affinity at full weight did) left it almost nothing to do.
+const MOOD_SPAN = 0.25
 
 /* ===========================================================================
    Rulesets — the tunable numbers, kept apart from the rule logic.
@@ -318,7 +323,7 @@ export const SCORERS = [
   {
     id: 'moodContinuity',
     label: 'Mood continuity',
-    describe: 'closeness in the 5 mood parameters (energy, valence, danceability, …)',
+    describe: 'closeness in the 5 mood parameters (energy, valence, danceability, …); 0 at a mean gap of 0.25',
     score: (ctx, cand) => {
       if (!ctx.current) return 0.5
       let sum = 0
@@ -327,10 +332,10 @@ export const SCORERS = [
         const a = ctx.current[d]
         const b = cand[d]
         if (a == null || b == null) continue
-        sum += 1 - Math.abs(a - b)
+        sum += Math.abs(a - b)
         k++
       }
-      return k ? sum / k : 0.5
+      return k ? clamp01(1 - sum / k / MOOD_SPAN) : 0.5
     },
   },
   {

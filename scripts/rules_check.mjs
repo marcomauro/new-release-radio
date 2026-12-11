@@ -160,10 +160,11 @@ const CASES = [
   // the cap at full inertia, while the long runs as a whole all but vanish.
   ['Genre inertia', w('genreInertia', 0), w('genreInertia', 1.5), 'overRun', -1, 0.02],
   // Since format 3 the Atlas's own links already join tracks of similar mood,
-  // so the slider works on top of that: a steady ~25% less mood change from 0
-  // to 1.5, which on these seeds is a drop of 0.019–0.027. A dead slider moves
-  // it by ~0, so 0.015 still catches one without failing on a new playlist.
-  ['Mood continuity', w('moodContinuity', 0), w('moodContinuity', 1.5), 'mood', -1, 0.015],
+  // so the slider works on top of that. Scored as 1 − gap it used a fifth of
+  // its range and its margin shrank with every rule that smoothed the walk
+  // (0.025, then 0.014 once affinity weighed in full); scored over MOOD_SPAN it
+  // takes ~45% off the mood change, a drop of ~0.038 on these seeds.
+  ['Mood continuity', w('moodContinuity', 0), w('moodContinuity', 1.5), 'mood', -1, 0.02],
   ['Exploration', w('freshness', 0), w('freshness', 1.5), 'revisit', -1, 0.02],
   ['Centrality', w('centrality', 0), w('centrality', 1.5), 'degree', +1, 0.05],
   ['Bridge bonus', w('bridge', 0), w('bridge', 1.5), 'bridging', +1, 0.03],

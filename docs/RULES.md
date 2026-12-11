@@ -210,6 +210,14 @@ so the best real candidate scored ~0.6 and Graph affinity weighed about 60% of
 what its slider said. Flow took the strongest admissible link 45% of the time;
 now about 60%.
 
+**Mood continuity uses its whole range.** Scored as 1 − (mean mood gap), a
+linked candidate landed between 0.80 and 0.99 nine times in ten, so the slider
+had a fifth of its range to work with — and lost it once affinity weighed in
+full (the live archive of December 2026 failed the check by 0.001). It now
+scores `1 − gap / 0.25` (0 from a mean gap of 0.25): the slider takes ~45% off
+the mood change instead of ~17%, and Smooth's energy jolts drop from 2% of
+steps to 0.4%.
+
 ## Tuning in the app
 
 Everything in the **rules** tab is saved whole with the session, so a tuned path
