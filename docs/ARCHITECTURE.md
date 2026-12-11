@@ -67,6 +67,19 @@ to the platform's queue still plays (one track of lag) and the walk re-decides
 from there. The alternative — clearing the platform queue — means restarting
 playback, which is worse.
 
+**A start does not empty the queue.** `PUT /me/player/play` replaces the
+*context*; whatever sits in the queue stays there and plays next, and no endpoint
+removes it. The engine assumed the opposite until December 2026 — after "new
+path", a search pick or a history click it forgot what it had queued, so the
+previous path's next track played after the new first one and the walk
+*followed* it as the listener's choice (Alfa Mist, then Snoop Dogg: three links
+apart on the map). Every start now keeps those refs as **orphans**: when one
+comes on air and is not a step the walk has decided, it is skipped with `next`
+(audible for under a poll, ~2.5 s) and the walk stays where it is. A track the
+listener picks in the Spotify app is never an orphan, so it is still followed.
+`net_tests.mjs` cases 25 and 26; the stub's `play` keeps the queue, as Spotify's
+does.
+
 ## Where each concern lives
 
 | question | file |
@@ -159,8 +172,8 @@ Two consequences worth stating on their own:
 ### Two radios, one account — and a detection that had to be removed
 
 A phone and a desktop can both run this app against one Spotify account, and then
-both are steering: each sees a track it did not choose, calls `play()`, and wipes
-the other's queue. There is **no lock to take** — the two devices share nothing
+both are steering: each sees a track it did not choose and follows it, and each
+appends to the one queue they share. There is **no lock to take** — the two devices share nothing
 but Spotify itself, `localStorage` is per-device, and this app has no server by
 design.
 

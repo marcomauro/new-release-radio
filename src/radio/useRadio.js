@@ -181,11 +181,33 @@ const RECOVERY_TRIES = 2
 // anywhere else is somebody pressing pause.
 const RAN_OUT_POSITION_MS = 2000
 
+// How long a track we stopped counting as ours (see `orphans`) is still
+// expected to surface from the platform's queue. Spotify keeps its queue for as
+// long as the account plays, so this only bounds the bookkeeping.
+const ORPHAN_TTL_MS = 6 * 60 * 60 * 1000
+// After skipping an orphan, look again this soon: the next item may be another.
+const ORPHAN_RECHECK_MS = 600
+
 const OUTBOX_MAX = 8
 const VOLUME_DEBOUNCE_MS = 220
 // After a local volume change, ignore the platform's reported level for a
 // moment: Spotify answers with the old value for a beat and the slider jumps.
 const VOLUME_HOLD_MS = 1800
+
+/**
+ * Stop counting what we handed to the platform as part of the walk — without
+ * pretending it has left the platform. A `play` changes the context, NOT the
+ * queue: Spotify keeps every track queued before it, plays them next, and has no
+ * endpoint that removes them. Remembered as orphans, so the poll can skip them
+ * when they come up instead of taking them for the listener's own choice.
+ */
+function orphanQueue(handedOver, queuedRefs, orphans) {
+  const now = Date.now()
+  for (const [r, at] of orphans.current) if (now - at > ORPHAN_TTL_MS) orphans.current.delete(r)
+  for (const r of handedOver.current) orphans.current.set(r, now)
+  queuedRefs.current = []
+  handedOver.current = new Set()
+}
 
 function readSession() {
   try {
@@ -292,6 +314,11 @@ export function useRadio() {
   const expectedRef = useRef(null) // platform ref we believe is on air
   const queuedRefs = useRef([]) // platform refs the platform holds, in order
   const handedOver = useRef(new Set()) // every ref we gave it since the last start
+  // ref -> when: tracks handed over BEFORE the last start, which the platform
+  // still holds and will play before anything we queue now (orphanQueue).
+  const orphans = useRef(new Map())
+  const recheckSoon = useRef(false) // poll again at once: an orphan was just skipped
+  const lastReported = useRef([]) // the platform's queue as it last answered
   const outbox = useRef([]) // user intents lost to the network, to replay
   const snapRef = useRef({ playing: false, position: 0, duration: 0 })
   const lastGood = useRef(null) // { snap, at } — the newest answer we trust
@@ -437,8 +464,7 @@ export function useRadio() {
       alive = false
       if (provider.teardown) provider.teardown()
       expectedRef.current = null
-      queuedRefs.current = []
-      handedOver.current = new Set()
+      orphanQueue(handedOver, queuedRefs, orphans)
     }
   }, [provider, rerender])
 
@@ -577,6 +603,7 @@ export function useRadio() {
     const reported = await provider.queuedRefs()
     lastAuditAt.current = Date.now()
     if (!reported) return false // could not ask; keep what we had
+    lastReported.current = reported
     const mine = handedOver.current
     queuedRefs.current = reported.filter((r) => mine.has(r))
     return true
@@ -603,11 +630,25 @@ export function useRadio() {
       // eslint-disable-next-line no-await-in-loop
       const ref = await provider.resolve(upcoming.node)
       if (!ref || queuedRefs.current.includes(ref)) continue
+      if (
+        orphans.current.has(ref) &&
+        Date.now() - lastAuditAt.current < SKIP_AUDIT_MS &&
+        lastReported.current.includes(ref)
+      ) {
+        // Still on the platform from before the last start, and it is what the
+        // walk wants now (a start that had to be sent twice queues the same
+        // next track twice otherwise): take it back instead of adding a copy.
+        orphans.current.delete(ref)
+        queuedRefs.current.push(ref)
+        handedOver.current.add(ref)
+        continue
+      }
       // eslint-disable-next-line no-await-in-loop
       const r = await provider.enqueue(upcoming.node)
       if (!r || r.ok) {
         queuedRefs.current.push(ref)
         handedOver.current.add(ref)
+        orphans.current.delete(ref)
       } else {
         // No point piling up commands the platform is refusing — and no point
         // remembering them either: the next tick re-derives what is needed from
@@ -654,9 +695,13 @@ export function useRadio() {
       }
       const ref = await provider.resolve(station.current)
       expectedRef.current = ref
-      // `play(uri)` replaces the platform's context: whatever we had queued is gone.
-      queuedRefs.current = []
-      handedOver.current = new Set()
+      // `play` replaces the platform's context, not its queue: whatever we had
+      // queued is still there and will play next. It is no longer the walk's.
+      // This line used to say "whatever we had queued is gone" and reset the
+      // books, so the first track queued by the previous path played after the
+      // new one and the walk FOLLOWED it, as if the listener had chosen it:
+      // Alfa Mist, then Snoop Dogg — three links apart on the map.
+      orphanQueue(handedOver, queuedRefs, orphans)
       const r = await provider.start(station.current, { wake })
       if (r && r.ok === false) {
         // Nothing of ours is playing, so there is nothing to queue behind. The
@@ -775,6 +820,10 @@ export function useRadio() {
 
     const intervalFor = () => {
       if (!canQueue) return POLL_MS.local
+      if (recheckSoon.current) {
+        recheckSoon.current = false
+        return ORPHAN_RECHECK_MS
+      }
       if (linkRef.current === 'offline') return POLL_MS.offline
       if (linkRef.current === 'degraded') return POLL_MS.degraded
       return POLL_MS.queue
@@ -953,6 +1002,24 @@ export function useRadio() {
             if (hit >= 0) {
               for (let k = 0; k <= hit; k++) station.advance()
               commitTo(ahead[hit].node, ref)
+            } else if (orphans.current.has(ref)) {
+              // Queued by an earlier path, before a start the platform kept the
+              // queue through: not the walk, and not the listener's choice
+              // either. Skip it; the walk stays where it is, and the track
+              // after it is ours. Paused on it, leave it to the listener.
+              if (!snap.playing) return
+              const r = await provider.skip()
+              if (r && r.ok === false) {
+                if (r.kind !== 'network') orphans.current.delete(ref)
+                return
+              }
+              orphans.current.delete(ref)
+              recheckSoon.current = true
+              const id = provider.trackIdFromRef ? provider.trackIdFromRef(ref) : null
+              const left = id && archive ? archive.index.node(id) : null
+              flash(`skipped ${left ? `“${left.title}”, ` : 'a track '}left in Spotify’s queue by the previous path`)
+              lastAuditAt.current = 0
+              return
             } else {
               // something else is on air: follow it if we know the track
               const id = provider.trackIdFromRef ? provider.trackIdFromRef(ref) : null
@@ -1311,8 +1378,7 @@ export function useRadio() {
       setProviderPinned(true) // an explicit choice, remembered as such
       adoptedRef.current = false // the new provider may have a live session too
       expectedRef.current = null
-      queuedRefs.current = []
-      handedOver.current = new Set()
+      orphanQueue(handedOver, queuedRefs, orphans)
       outbox.current = []
       lastGood.current = null
       failStreak.current = 0
