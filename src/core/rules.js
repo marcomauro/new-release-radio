@@ -67,7 +67,12 @@ export const DEFAULT_RULESET = {
 
   limits: {
     noRepeatWithin: 120, // never replay a track within N steps (~7 h of listening)
-    artistGap: 12, // same primary artist: at least N steps apart
+    // Same primary artist: at least N steps apart (1 = never back to back).
+    // Was 12. Past 3 it no longer shapes the walk — the two quotas below are
+    // what keep an artist rare — while it hid the strongest link most of the
+    // time: the best-linked track is usually another one by the artist just
+    // played.
+    artistGap: 4,
     artistMaxInWindow: 2, // …and at most N times in the last `artistWindow`
     artistWindow: 40,
     // Any CREDITED artist (lead, featured, remixer): at most N of the last
@@ -98,7 +103,7 @@ export const PRESETS = [
     temperature: 0.12,
     links: { artist: 4.5, primary: 1.5, secondary: 0.3 },
     weights: { ...DEFAULT_RULESET.weights, affinity: 1.4, genreInertia: 0.6, freshness: 0.1, bridge: 0 },
-    limits: { ...DEFAULT_RULESET.limits, artistGap: 6, artistMaxInWindow: 3, genreRunMax: 15 },
+    limits: { ...DEFAULT_RULESET.limits, artistGap: 2, artistMaxInWindow: 3, genreRunMax: 15 },
     targets: { ...DEFAULT_RULESET.targets, genreRun: 10 },
   },
   {
@@ -110,7 +115,7 @@ export const PRESETS = [
     temperature: 0.45,
     links: { artist: 1.2, primary: 0.6, secondary: 1.2 },
     weights: { ...DEFAULT_RULESET.weights, affinity: 0.7, genreInertia: 0.1, freshness: 0.6, bridge: 0.5, centrality: 0 },
-    limits: { ...DEFAULT_RULESET.limits, artistGap: 20, genreRunMax: 3 },
+    limits: { ...DEFAULT_RULESET.limits, artistGap: 8, genreRunMax: 3 },
     targets: { ...DEFAULT_RULESET.targets, genreRun: 2 },
   },
   {
@@ -177,13 +182,18 @@ export function linkWeightsFor(index, ruleset) {
 export const genreRunCapFor = (genreRun) => Math.max(genreRun + 1, Math.round(genreRun * 1.5))
 
 /**
- * A ruleset as saved by an earlier session, laid over the preset it started
- * from: fields added since then get their defaults, and anything that is not a
- * number is dropped rather than trusted.
+ * A ruleset as saved by an earlier session. A tuned one is laid over the
+ * preset it started from: fields added since then get their defaults, and
+ * anything that is not a number is dropped rather than trusted. An untuned one
+ * is simply its preset.
  */
 export function normalizeRuleset(saved) {
   if (!saved || typeof saved !== 'object') return DEFAULT_RULESET
   const base = presetById(saved.id)
+  // A preset nobody tuned is the preset as this build defines it: laying its
+  // saved numbers back over it would keep every listener on the numbers of the
+  // build they first opened, and a retuned preset would never reach them.
+  if (saved.custom !== true) return base
   const nums = (from, into) => {
     const out = { ...into }
     if (from && typeof from === 'object') {

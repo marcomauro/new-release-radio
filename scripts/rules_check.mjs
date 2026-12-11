@@ -40,7 +40,7 @@ const MOOD = ['energy', 'valence', 'danceability', 'acousticness', 'instrumental
 
 /** Walk STEPS from every seed and measure what the controls claim to change. */
 function measure(rs) {
-  const m = { steps: 0, kinds: {}, genreChanges: 0, maxRun: 0, overRun: 0, mood: 0, era: 0, degree: 0, bridging: 0, revisit: 0, back: 0, seedOk: 0, maxCredit: 0, relaxed: 0 }
+  const m = { steps: 0, kinds: {}, genreChanges: 0, maxRun: 0, overRun: 0, mood: 0, era: 0, degree: 0, bridging: 0, revisit: 0, back: 0, seedOk: 0, maxCredit: 0, relaxed: 0, leadRecent: 0 }
   for (const seed of SEEDS) {
     const st = createStation({ index, ruleset: rs, seedNode: seed, lookahead: 1 })
     if (st.current && st.current.id === seed.id) m.seedOk++
@@ -53,6 +53,7 @@ function measure(rs) {
       m.kinds[why.kind] = (m.kinds[why.kind] || 0) + 1
       if (/ back$/.test(why.text)) m.back++
       if (why.relaxed) m.relaxed++
+      if (recent.slice(-3).some((t) => t.artist === n.artist)) m.leadRecent++
       // the most any one credited artist appears in the last ten tracks
       recent.push(n)
       if (recent.length > 10) recent.shift()
@@ -87,6 +88,7 @@ function measure(rs) {
     overRun: per(m.overRun),
     maxCredit: m.maxCredit,
     relaxed: per(m.relaxed),
+    leadRecent: per(m.leadRecent),
     mood: per(m.mood),
     era: per(m.era),
     degree: per(m.degree),
@@ -96,6 +98,29 @@ function measure(rs) {
   }
 }
 
+/**
+ * Skip memory only acts on skips, so it gets a walk of its own: the listener
+ * skips one track in three, and the statistic is how often a later pick is by
+ * an artist already skipped in this session (the skipped track itself cannot
+ * come back anyway: noRepeat).
+ */
+function skipped(rs) {
+  let n = 0
+  let back = 0
+  for (const seed of SEEDS) {
+    const st = createStation({ index, ruleset: rs, seedNode: seed, lookahead: 1 })
+    const gone = new Set()
+    for (let i = 0; i < STEPS; i++) {
+      const skip = i % 3 === 0
+      if (skip) gone.add(st.current.artist)
+      const { node } = skip ? st.skip() : st.advance()
+      n++
+      if (gone.has(node.artist)) back++
+    }
+  }
+  return { skippedBack: back / n }
+}
+
 // The caption kind each link kind produces (walker.js explainLink).
 const STAT = { artist: 'artist', primary: 'genre', secondary: 'genre2', playlist: 'playlist' }
 const KINDS = linkKindsFor(index).map((k) => ({ ...k, stat: STAT[k.id] || k.id }))
@@ -103,6 +128,7 @@ const KINDS = linkKindsFor(index).map((k) => ({ ...k, stat: STAT[k.id] || k.id }
 const D = DEFAULT_RULESET
 const w = (id, v) => ({ ...D, weights: { ...D.weights, [id]: v } })
 const links = (l) => ({ ...D, links: l })
+const gap = (g) => ({ ...D, limits: { ...D.limits, artistGap: g } })
 const stretch = (g) => ({ ...D, targets: { ...D.targets, genreRun: g }, limits: { ...D.limits, genreRunMax: genreRunCapFor(g) } })
 
 /** One case per kind of link in the archive: that kind off, then dominant. */
@@ -124,6 +150,9 @@ const CASES = [
   ['Memory (window)', { ...D, window: 1 }, { ...D, window: 6 }, 'back', +1, 0.1],
   ['Genre stretch', stretch(1), stretch(14), 'genreChange', -1, 0.3],
   ['Genre stretch reaches long runs', stretch(4), stretch(14), 'maxRun', +1, 4],
+  // Share of picks whose lead artist is one of the three just played: ~16% at
+  // 1 (never back to back, nothing more), 0 from 3 up.
+  ['Artist spacing', gap(1), gap(20), 'leadRecent', -1, 0.08],
   ...linkCases(),
   ['Graph affinity', w('affinity', 0), w('affinity', 1.5), 'artist', +1, 0.2],
   // Stretches that outlast the target genre run. Not the longest one: since the
@@ -139,13 +168,15 @@ const CASES = [
   ['Centrality', w('centrality', 0), w('centrality', 1.5), 'degree', +1, 0.05],
   ['Bridge bonus', w('bridge', 0), w('bridge', 1.5), 'bridging', +1, 0.03],
   ['Era continuity', w('eraContinuity', 0), w('eraContinuity', 1.5), 'era', -1, 0.1],
+  // ~0.046 → ~0.008 on these seeds; a dead slider would not move it at all.
+  ['Skip memory', w('skipMemory', 0), w('skipMemory', 1.5), 'skippedBack', -1, 0.02, skipped],
 ]
 
 let failed = 0
 const fmt = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(3))
-for (const [name, lo, hi, stat, dir, min] of CASES) {
-  const a = measure(lo)[stat]
-  const b = measure(hi)[stat]
+for (const [name, lo, hi, stat, dir, min, by = measure] of CASES) {
+  const a = by(lo)[stat]
+  const b = by(hi)[stat]
   const moved = (b - a) * dir
   const pass = moved >= min
   if (!pass) failed++

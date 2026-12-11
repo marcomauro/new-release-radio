@@ -81,7 +81,7 @@ Every rule is a pure function of `(ctx, candidate)`. `candidate` is a graph node
 | `skips` | Map id→count | tracks the listener skipped |
 | `artistSkips` | Map artist→count | artists the listener skipped |
 | `affinity` | Map id→number | summed link weight from the recent window, under `ruleset.links` |
-| `maxAffinity` | number | the largest value in `affinity`, for normalising |
+| `maxAffinity` | number | the largest `affinity` among the candidates this step can actually choose (admissible, playable), for normalising |
 
 `ctx` is rebuilt for every step and never mutated by a rule.
 
@@ -194,10 +194,21 @@ And one that worked on the wrong signal: **Bridge bonus** read `is_bridge`,
 which is true for three tracks in four. It now reads `bridging`, the share of a
 track's links that lead to another genre.
 
-What the check cannot see: **Skip memory** needs skips (it is exercised in the
-app), and **Tempo continuity** has little to work with — 761 of 1055 tracks have
-no `bpm` in the archive, and a missing bpm scores a neutral 0.5. That is a data
-gap in the Atlas, not a rule bug; filling it is what would make Smooth smooth.
+**Artist spacing** is checked on how often a pick's lead artist is one of the
+three just played; **Skip memory** on a walk of its own where the listener skips
+one track in three, by how often an artist already skipped comes back.
+
+What the check does not test: **Tempo continuity**. Only 325 of 1103 tracks
+have a `bpm`, and those are estimates (5 verified), so for now it is not a
+parameter to tune on; a missing bpm scores a neutral 0.5.
+
+**Affinity is normalised over what can be chosen.** `ctx.maxAffinity` is the
+strongest link among the admissible, playable candidates of the step, not over
+the whole window. Over the whole window, four times in five the 1.0 belonged to
+a track no rule would allow — mostly another track by the artist just played —
+so the best real candidate scored ~0.6 and Graph affinity weighed about 60% of
+what its slider said. Flow took the strongest admissible link 45% of the time;
+now about 60%.
 
 ## Tuning in the app
 

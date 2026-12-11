@@ -299,13 +299,25 @@ function stepAmong(state, index, ruleset, seed, only) {
     const pools = [neighbourPool(ctx, index, ruleset), null]
     for (const pool of pools) {
       const candidates = pool || index.nodes
-      const scored = []
+      const choosable = []
       for (const cand of candidates) {
         if (only && !only(cand)) continue
         if (!admissible(ctx, cand, dropped)) continue
-        scored.push({ node: cand, score: scoreCandidate(ctx, cand, scorers) })
+        choosable.push(cand)
       }
-      if (!scored.length) continue
+      if (!choosable.length) continue
+      // Affinity is normalised over what can actually be chosen. Normalised over
+      // the whole window, its 1.0 was most of the time a track no rule would
+      // allow — another track by the artist just played, or one already played
+      // — so the best real candidate scored ~0.6 and graph affinity weighed
+      // about 60% of what its slider said, by an amount that changed every step.
+      let maxAffinity = 0
+      for (const cand of choosable) {
+        const a = ctx.affinity.get(cand.id) || 0
+        if (a > maxAffinity) maxAffinity = a
+      }
+      const sctx = { ...ctx, maxAffinity }
+      const scored = choosable.map((cand) => ({ node: cand, score: scoreCandidate(sctx, cand, scorers) }))
       scored.sort((a, b) => b.score.total - a.score.total)
       const shortlist = scored.slice(0, Math.max(1, ruleset.shortlist | 0 || 8))
       const picked = sample(shortlist, ruleset.temperature, rnd)
