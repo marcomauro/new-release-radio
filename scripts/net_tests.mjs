@@ -187,10 +187,12 @@ function answer(world, method, path, search, body) {
     if (!context && !world.current) return NO_DEVICE
     if (context) {
       // A real `play` replaces the context: this is the restart we must never
-      // see happen from a stale state.
+      // see happen from a stale state. It does NOT empty the queue: Spotify
+      // keeps what was queued and plays it next, and has no endpoint that
+      // removes it. The stub used to clear it here, which is why nothing
+      // could see the bug of case 25.
       world.current = idFromUri(body.offset && body.offset.uri)
       world.position = 0
-      world.queue = []
       world.context = [world.current]
       world.contextUri = context
     }
@@ -732,6 +734,63 @@ export default async function run() {
       check('it did not stop on "outside the archive"',
         !/outside the archive/i.test(await ui.why(page)), await ui.why(page))
       check('the queue was refilled', world.queue.length >= 1, `${world.queue.length} queued`)
+      await context.close()
+    }
+
+    /* 25 — a new path while a track of ours is queued: Alfa Mist, then Snoop Dogg */
+    if (want(25)) {
+      console.log('\n25 · new path while the previous path still has a track queued')
+      const world = makeWorld(startId)
+      const { context, page } = await openRadio(browser, world, { startId })
+      await settle(page, world)
+      await sleep(2500)
+      const stale = world.queue[0]
+      check('the previous path has a track queued', !!stale, `${world.queue.length} queued`)
+      await page.locator('.ctl[title^="New path"]').click()
+      await sleep(4000)
+      check('the platform kept it through the new start', world.queue[0] === stale,
+        `queue=${world.queue.join(', ')}`)
+      const step0 = await ui.step(page)
+      const nextBefore = world.calls.filter((c) => c === 'POST /me/player/next').length
+      // The new path's first track ends: Spotify plays what heads its queue.
+      world.current = world.queue.shift()
+      world.position = 0
+      world.playing = true
+      await sleep(5000)
+      const staleTitle = (nodeById.get(stale) || {}).title
+      check('the old track was skipped', world.current !== stale,
+        `on air "${(nodeById.get(world.current) || {}).title || world.current}"`)
+      check('with one `next`', world.calls.filter((c) => c === 'POST /me/player/next').length === nextBefore + 1,
+        `${world.calls.filter((c) => c === 'POST /me/player/next').length - nextBefore} sent`)
+      check('the walk did not follow it', (await ui.title(page)) !== staleTitle
+        && !/followed your player/i.test(await ui.why(page)), `${await ui.title(page)} · ${await ui.why(page)}`)
+      check('what plays is the new path\'s next track',
+        (nodeById.get(world.current) || {}).title === (await ui.title(page)) && (await ui.step(page)) === step0 + 1,
+        `on air "${(nodeById.get(world.current) || {}).title}" · screen "${await ui.title(page)}" #${await ui.step(page)}`)
+      check('nothing was restarted for it', world.calls.filter((c) => c.includes('[restart]')).length === 1,
+        world.calls.filter((c) => c.includes('[restart]')).join(', '))
+      await context.close()
+    }
+
+    /* 26 — a track the listener picks in the Spotify app is still followed */
+    if (want(26)) {
+      console.log('\n26 · the listener plays an archive track from the Spotify app')
+      const world = makeWorld(startId)
+      const { context, page } = await openRadio(browser, world, { startId })
+      await settle(page, world)
+      await sleep(2500)
+      const mine = new Set([world.current, ...world.queue])
+      const chosen = graph.nodes.find((n, i) => i > 40 && !mine.has(n.id))
+      const nextBefore = world.calls.filter((c) => c === 'POST /me/player/next').length
+      world.current = chosen.id
+      world.position = 0
+      world.playing = true
+      await sleep(5000)
+      check('the walk moved onto it', (await ui.title(page)) === chosen.title,
+        `screen "${await ui.title(page)}", chosen "${chosen.title}"`)
+      check('and said so', /followed your player/i.test(await ui.why(page)), await ui.why(page))
+      check('nothing skipped it', world.current === chosen.id
+        && world.calls.filter((c) => c === 'POST /me/player/next').length === nextBefore)
       await context.close()
     }
 
