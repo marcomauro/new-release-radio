@@ -35,7 +35,21 @@ const refOf = (track) => (track && track.id ? `spotify:track:${track.id}` : null
 // Catalogue facts, so they are kept for the session.
 const albumStarts = new Map()
 
-async function playFromAlbum(uri, deviceId) {
+// **Track relinking.** The archive's id is often not the one that plays in the
+// listener's market: Spotify swaps in another release of the same song, plays
+// THAT id and reports it — in the player, in the queue, in the history. On a
+// real account about half the archive plays relinked. The engine compares refs,
+// so a relinked track on air looked like something it had not chosen and not an
+// archive track at all: "the stream ran out", the walk jumped two steps, and a
+// `play` cut the track — the radio wandering off the map with nothing failing.
+// Everything above the provider speaks archive refs; this map turns what the
+// platform reports back into them. Learned from `/tracks?market=from_token` for
+// every track we start or queue.
+const archiveRefOf = new Map() // uri that plays here -> archive uri
+const canonical = (uri) => (uri && archiveRefOf.get(uri)) || uri
+
+/** Where a track starts in this market, cached: { context, offset }. */
+async function lookup(uri) {
   let start = albumStarts.get(uri)
   if (!start) {
     const t = await api.track(uri.slice('spotify:track:'.length))
@@ -45,7 +59,23 @@ async function playFromAlbum(uri, deviceId) {
     start = { context: t.album.uri, offset: t.uri || uri }
     albumStarts.set(uri, start)
   }
+  if (start.offset !== uri) archiveRefOf.set(start.offset, uri)
+  return start
+}
+
+async function playFromAlbum(uri, deviceId) {
+  const start = await lookup(uri)
   await api.playContext(start.context, start.offset, deviceId)
+}
+
+/** The uri to hand the queue: the version that plays here, when we can learn it. */
+async function playableUri(uri) {
+  try {
+    return (await lookup(uri)).offset
+  } catch (e) {
+    // Could not ask, or no album: queue what the archive has, as before.
+    return uri
+  }
 }
 
 // Spotify device types -> the short word the UI shows under the name.
@@ -296,6 +326,24 @@ export function createConnectProvider() {
       return refOf(track)
     },
 
+    /**
+     * Learn which version of these tracks plays in this market, so a ref read
+     * back from the player maps onto them (see `archiveRefOf`). For joining a
+     * session already on air: nothing has been started or queued by this page.
+     */
+    async prime(tracks) {
+      for (const t of tracks) {
+        const uri = refOf(t)
+        // eslint-disable-next-line no-await-in-loop
+        if (uri) await playableUri(uri)
+      }
+    },
+
+    /** A ref as the player reports it, in archive terms. */
+    canonicalRef(ref) {
+      return canonical(ref)
+    },
+
     trackIdFromRef(ref) {
       return ref && ref.startsWith('spotify:track:') ? ref.slice('spotify:track:'.length) : null
     },
@@ -380,7 +428,7 @@ export function createConnectProvider() {
       if (!uri) return failed('http', 'not a playable track')
       if (!started) return failed('http', 'nothing is playing yet')
       try {
-        await api.queue(uri, device ? device.id : undefined)
+        await api.queue(await playableUri(uri), device ? device.id : undefined)
         clearTransient()
         return ok()
       } catch (e) {
@@ -401,7 +449,7 @@ export function createConnectProvider() {
       try {
         const q = await api.queueState()
         clearTransient()
-        return ((q && q.queue) || []).map((t) => refOf(t)).filter(Boolean)
+        return ((q && q.queue) || []).map((t) => canonical(refOf(t))).filter(Boolean)
       } catch (e) {
         handleError(e)
         return null
@@ -536,7 +584,10 @@ export function createConnectProvider() {
           })
         }
         const imgs = (s.item.album && s.item.album.images) || []
-        lastRef = `spotify:track:${s.item.id}`
+        // In archive terms: the version that plays here is the track we asked for.
+        lastRef = canonical(
+          s.item.linked_from && s.item.linked_from.uri ? s.item.linked_from.uri : `spotify:track:${s.item.id}`
+        )
         return makeSnapshot({
           playing: !!s.is_playing,
           position: s.progress_ms || 0,

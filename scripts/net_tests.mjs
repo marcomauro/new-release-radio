@@ -94,6 +94,11 @@ function makeWorld(startId) {
     // left open with nothing on does exactly this.
     asleep: false,
     tokenMode: 'ok', // 'ok' | 'fail' | 'invalid_grant'
+    // Track relinking: in the listener's market the catalogue plays ANOTHER id
+    // for the same song (a reissue, a regional release). Spotify plays that id
+    // whatever was asked for, and reports it — not the one the archive has.
+    // On a real account about half the archive plays relinked.
+    relink: false,
     seen: [], // every request the stub was asked for, fulfilled or not
     calls: [], // every request it actually answered: `${method} ${path}`
   }
@@ -119,8 +124,14 @@ function afterQueue(world) {
   }
 }
 
+// The id a relinked catalogue plays for an archive id, and back.
+const relinked = (id) => `R${id.slice(1)}`
+const marketId = (world, id) => (world.relink && nodeById.has(id) ? relinked(id) : id)
+const byTail = new Map(graph.nodes.map((n) => [n.id.slice(1), n.id]))
+const archiveIdOf = (id) => (id && id.startsWith('R') && byTail.get(id.slice(1))) || id
+
 const item = (id) => {
-  const n = nodeById.get(id)
+  const n = nodeById.get(id) || nodeById.get(archiveIdOf(id))
   return {
     id,
     name: (n && n.title) || `Something else (${id.slice(0, 6)})`,
@@ -191,7 +202,7 @@ function answer(world, method, path, search, body) {
       // keeps what was queued and plays it next, and has no endpoint that
       // removes it. The stub used to clear it here, which is why nothing
       // could see the bug of case 25.
-      world.current = idFromUri(body.offset && body.offset.uri)
+      world.current = marketId(world, idFromUri(body.offset && body.offset.uri))
       world.position = 0
       world.context = [world.current]
       world.contextUri = context
@@ -205,7 +216,7 @@ function answer(world, method, path, search, body) {
   }
   if (method === 'POST' && p === '/me/player/queue') {
     const uri = search.get('uri')
-    if (uri) world.queue.push(idFromUri(uri))
+    if (uri) world.queue.push(marketId(world, idFromUri(uri)))
     return { status: 204 }
   }
   if (method === 'POST' && p === '/me/player/next') {
@@ -245,7 +256,10 @@ function answer(world, method, path, search, body) {
     return { status: 204 }
   }
   if (method === 'GET' && p.startsWith('/tracks/')) {
-    return { json: item(decodeURIComponent(p.slice('/tracks/'.length))) }
+    // `market=from_token` is how the app asks which version plays here.
+    const asked = decodeURIComponent(p.slice('/tracks/'.length))
+    const here = search.get('market') ? marketId(world, asked) : asked
+    return { json: { ...item(here), ...(here !== asked ? { linked_from: { id: asked, uri: `spotify:track:${asked}` } } : {}) } }
   }
   if (method === 'GET' && p.startsWith('/tracks')) {
     const ids = (search.get('ids') || '').split(',').filter(Boolean)
@@ -791,6 +805,62 @@ export default async function run() {
       check('and said so', /followed your player/i.test(await ui.why(page)), await ui.why(page))
       check('nothing skipped it', world.current === chosen.id
         && world.calls.filter((c) => c === 'POST /me/player/next').length === nextBefore)
+      await context.close()
+    }
+
+    /* 27 — a catalogue that plays every track under another id */
+    if (want(27)) {
+      console.log('\n27 · the market relinks every track: the walk must still recognise its own')
+      const world = makeWorld(startId)
+      world.relink = true
+      const { context, page } = await openRadio(browser, world, { startId })
+      await settle(page, world)
+      await sleep(2500)
+      const step0 = await ui.step(page)
+      const restarts0 = world.calls.filter((c) => c.includes('[restart]')).length
+      const nexts0 = world.calls.filter((c) => c === 'POST /me/player/next').length
+      const heard = []
+      for (let i = 0; i < 3; i++) {
+        // The track on air ends; Spotify plays what heads its queue.
+        world.current = world.queue.shift() || world.current
+        world.position = 0
+        world.playing = true
+        heard.push(world.current)
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(5000)
+      }
+      const title = (id) => (nodeById.get(archiveIdOf(id)) || {}).title
+      console.log(`  heard: ${heard.map(title).join(' → ')}`)
+      check('the queue holds the version that plays here', world.queue.every((id) => id.startsWith('R')),
+        world.queue.join(', '))
+      check('the walk advanced one step per track', (await ui.step(page)) === step0 + 3,
+        `#${step0} → #${await ui.step(page)}`)
+      check('the screen names what is on air', (await ui.title(page)) === title(world.current),
+        `screen "${await ui.title(page)}" · on air "${title(world.current)}"`)
+      check('nothing was restarted', world.calls.filter((c) => c.includes('[restart]')).length === restarts0,
+        world.calls.filter((c) => c.includes('[restart]')).length - restarts0 + ' restarts')
+      check('nothing was skipped', world.calls.filter((c) => c === 'POST /me/player/next').length === nexts0)
+      check('no "outside the archive"', !/outside the archive|ran out/i.test(`${await ui.why(page)} ${await ui.notice(page)}`),
+        `${await ui.why(page)} · ${await ui.notice(page)}`)
+      await context.close()
+    }
+
+    /* 28 — the page opens while Spotify plays the walk's track under its market id */
+    if (want(28)) {
+      console.log('\n28 · joining a session that plays a relinked version of the walk\'s track')
+      const world = makeWorld(startId)
+      world.relink = true
+      world.current = marketId(world, startId)
+      const { context, page } = await openRadio(browser, world, { startId })
+      await settle(page, world)
+      await sleep(2500)
+      const name = (nodeById.get(startId) || {}).title
+      check('it joined the session on the walk\'s track', (await ui.title(page)) === name,
+        `screen "${await ui.title(page)}" · on air "${name}"`)
+      check('not "outside the archive"', !/outside the archive/i.test(`${await ui.why(page)} ${await ui.notice(page)}`),
+        `${await ui.why(page)} · ${await ui.notice(page)}`)
+      check('nothing was restarted', !world.calls.some((c) => c.includes('[restart]')))
+      check('and the walk queued its next track', world.queue.length >= 1, `${world.queue.length} queued`)
       await context.close()
     }
 

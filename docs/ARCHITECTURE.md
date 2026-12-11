@@ -80,6 +80,14 @@ listener picks in the Spotify app is never an orphan, so it is still followed.
 `net_tests.mjs` cases 25 and 26; the stub's `play` keeps the queue, as Spotify's
 does.
 
+**Spotify does not always play the archive's id.** *Track relinking* swaps in
+another release of the same song in the listener's market, and the player, the
+queue and the history report that id. In one evening's history on a real
+account, 8 of 15 tracks played under an id the archive does not have — and
+every jump off the map in it sat next to one of them. The engine took each for
+"the stream ran out" and jumped the walk ahead with a `play`. The provider now
+maps those ids back (docs/PROVIDERS.md, "Refs are archive refs"); cases 27–28.
+
 ## Where each concern lives
 
 | question | file |
