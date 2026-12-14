@@ -80,7 +80,7 @@ Check what happens when the network comes and goes — the hardest thing to test
 hand, and the source of the worst bug this app has had:
 
 ```bash
-node scripts/net_tests.mjs           # 41 cases, ~19 minutes
+node scripts/net_tests.mjs           # 42 cases, ~20 minutes
 node scripts/net_tests.mjs --only 3  # just the recovery case
 node scripts/net_tests.mjs --headed  # watch it happen
 ```
@@ -141,7 +141,9 @@ playlist of its own**, "New Release Radio", which it writes as the walk goes on:
 Spotify plays through it by itself, so the stream never stops and never
 restarts, and **your Spotify queue stays yours** — whatever you add plays first,
 then the radio carries on. The playlist appears in your account; it is reused,
-never multiplied, and the radio never deletes it. The app is a remote control:
+never multiplied, and the radio never deletes it. **Spotify creates it public**
+whatever the radio asks (and ignores a later "make private" from the API), so
+make it private once from the Spotify app: on the playlist, **… → Make private**. The app is a remote control:
 the audio comes out of Spotify on the device you choose.
 
 This needs the `playlist-modify-private` and `playlist-read-private` scopes,

@@ -268,7 +268,11 @@ export const repeat = (mode) =>
 export const createPlaylist = (body) =>
   call('/me/playlists', { method: 'POST', body, policy: 'unsafe' }) // a repeat makes a second playlist
 
-export const playlist = (id, fields = 'id,name,description,snapshot_id') =>
+/** Name, description, visibility. Idempotent. */
+export const changePlaylist = (id, body) =>
+  call(`/playlists/${encodeURIComponent(id)}`, { method: 'PUT', body, policy: 'write' })
+
+export const playlist = (id, fields = 'id,name,description,public,snapshot_id') =>
   call(`/playlists/${encodeURIComponent(id)}?fields=${encodeURIComponent(fields)}`)
 
 export const myPlaylists = (offset = 0) => call(`/me/playlists?limit=50&offset=${offset}`)

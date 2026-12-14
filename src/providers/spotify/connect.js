@@ -605,8 +605,7 @@ export function createConnectProvider() {
         if (inPlaylist) {
           // Into the playlist the player is walking through. Idempotent: the
           // engine may ask again for a track the client has not shown yet.
-          const pu = await playableUri(uri)
-          if (!station.ahead().includes(pu)) await station.append([pu])
+          await station.appendOnce(await playableUri(uri))
           clearTransient()
           return ok()
         }
