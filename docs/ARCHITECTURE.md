@@ -223,76 +223,43 @@ What remains true, and what a real fix would need:
   explicit user action or a confirmed stall. Two instances then both append and
   the music never stops.
 
-### A buffer instead of a queue — the open decision
+### A playlist instead of a queue — built
 
-**Status: proposed, not built.** The current build (queue + repeat/shuffle
-enforcement + ran-out recovery) is being lived with first; this is written down
-so the reasoning survives the decision being postponed.
+**Status: built, playlist mode is the default for a session with the playlist
+scopes.** An older session, or `?mode=queue`, keeps the queue as described above.
+The field tests that decided the shape are in
+[`docs/spike-0b-results.md`](spike-0b-results.md) and the plan in
+[`docs/PLAN-playlist-context.md`](PLAN-playlist-context.md).
 
-The queue is not the problem in itself — the **one-track context** is. Everything
-above traces back to it, and a playlist used as the context removes the cause
-rather than the symptoms.
+The queue was never the problem in itself — the **context** was: one track until
+October 2026, the seed track's album since. A playlist the radio owns is now the
+context, so Spotify plays through the walk by itself, the user's queue is theirs
+again (what they add plays first, then Spotify comes back to the playlist), and
+neither the album nor autoplay gets a turn while the playlist is ahead of the
+cursor.
 
-**It is not "how long", it is "how far ahead".** A playlist can be appended to
-while it is the playing context, so there is no length to choose: the same
-horizon in minutes that `targetDepth` already computes, on a container the player
-walks through by itself. The difference is what happens at the end of it — a
-queue that empties hits a cliff (the context is one track), a playlist that is
-still ahead of the cursor just keeps playing, and Spotify's autoplay never gets a
-turn.
+What the measurements imposed, and where it lives:
 
-**The numbers.** The median archive track is 3:49. `POST /playlists/{id}/tracks`
-takes **100 URIs per call**, and a playlist holds 10,000 tracks.
-
-| buffer | tracks | requests |
+| measured on a real account | consequence | where |
 | --- | --- | --- |
-| 90 minutes | ~24 | 1 |
-| 8 hours | ~126 | 2 |
+| appends reach the playing client in 2–3 s, a third of them in 16–23 s | the engine's depth stays as it was (one track ahead on screen, minutes when hidden); an append not yet shown counts as "on its way" for 30 s, so it is not appended twice | `station-playlist.js` `LATE_APPEND_MS`, `connect.js` `queuedRefs` |
+| a `play` within ~1 s of a write plays the client's OLD copy, or nothing on a new playlist | every start waits 3.5 s after writing before its `play` | `station-playlist.js` `settle()` |
+| removals never reach a playing client | nothing is removed mid-play; a start replaces the content right before the `play` that reloads it | `station-playlist.js` `replace()` |
+| a `play` on the same playlist at a track boundary is inaudible; mid-track it is not | 9 s before the end of each track the provider checks that the client has the next one; if not, it plays the playlist again from it ~1.5 s before the boundary | `connect.js` `checkBoundary()` |
+| the client may play another version (" - Visualizer") under another uri, with no `linked_from` | a track read back is matched by uri, then by content (first artist + title prefix) against the tracks we looked up | `connect.js` `fromPlatform()` |
+| a playlist cannot be deleted with the playlist scopes | one playlist, found again by a marker in its description, never deleted | `station-playlist.js` `ensure()` |
 
-So depth is nearly free. The real cost is not requests or capacity, it is **how
-far ahead the walk is committed**: anything already in the playlist plays even if
-the rules change or the listener skips.
+**One rule changes in the engine.** In queue mode a track the radio did not
+choose is followed ("play something like this"). In playlist mode it is the
+listener's — a track they queued, or an album they started — and the walk stands
+aside: it says so once and waits for Spotify to come back to the playlist, whose
+next track is still the walk's. After an album of their own, ▶ or ⏭ brings the
+radio back. Rule changes still land one track later: the client cannot be made
+to forget what it has loaded without a re-anchor, and that is kept for when it
+is needed.
 
-That commitment is exactly what a queue cannot take back — `POST
-/me/player/queue` appends, and there is no endpoint that removes, not even the
-app's own "Clear queue" — which is why the depth on screen is a **single
-track**. The platform's queue is also the *user's* queue: whatever they add from
-the Spotify app sits in the same FIFO, and whatever we put there plays even
-after they take the wheel. One track is the smallest footprint that still gives
-the player something at the boundary.
-
-It was three for a while, because depth 1 had made the skip button wrong: `next`
-on a queue holding one track empties it, and a second skip a moment later landed
-in the one-track context, i.e. back at the first track of the session. What made
-one safe again was fixing the skip, not the depth: it checks the platform's queue
-before sending `next`, keeps its books at once, refills at once, and never sends
-`next` into an empty queue — it plays the walk's next track instead. Two skips
-faster than a refill cost a `play` rather than a `next`; nothing falls back. The
-playlist remains the shape that stops paying for depth in commitment at all,
-because its tail can be rewritten.
-
-But the commitment is **revocable**: the tail after the cursor can be removed and
-rewritten in one request. So depth costs a rewrite when the rules change, not
-responsiveness. A working shape would be ~3 tracks on screen, ~2 hours hidden or
-on a bad link, tail rewritten on a rule change or a skip.
-
-**The honest guarantee.** There is no "continuous forever" — there is a number
-you choose. Three hours in a pocket with no network and a 90-minute buffer means
-silence at 90 minutes; today's queue means silence at ten. Any single successful
-request refills it. Truly unbounded would mean writing the whole walk in advance,
-which is a playlist and no longer a walk that reacts.
-
-**What it costs.** The project's "no playlist objects, ever" rule, a
-`playlist-modify-private` scope (one new consent screen), and one private
-playlist living in the user's account — reused, not one per session.
-
-**Verify this first.** The design rests on a platform behaviour that has not been
-tested: that tracks appended to a playlist *while it is the playing context* are
-picked up without interrupting playback. It is very likely true, but this project
-has twice been bitten by assuming platform behaviour — the iFrame API replacing
-its host element, and autoplay appearing in `/me/player/queue`. Ten minutes with
-a real account settles it: a playlist, two tracks, add a third during the second,
-and watch whether it plays.
+**Not yet measured:** the phone as the playing device (a 2-track buffer goes
+silent after ~8 minutes in a pocket with no network, the same as the queue).
 
 ## Verification
 
@@ -305,7 +272,7 @@ ever measured.
 | --- | --- |
 | `scripts/walk.mjs` | the walk itself, in the terminal, with `--explain` and `--stats-only`. Runs in the deploy workflow as a smoke test |
 | `scripts/rules_check.mjs` | that every control in the panel moves the walk: each one is turned end to end on the same seeds and the statistic it claims to drive must move, by a margin. Two once did nothing — see docs/RULES.md, "Every control must move the walk" |
-| `scripts/net_tests.mjs` | what the radio does when the network comes and goes — Spotify stubbed at the network boundary with real state (a device, a current track, an actual queue), driven by Playwright. Every check asserts on what was **sent to the device** or what the screen **says** |
+| `scripts/net_tests.mjs` | what the radio does when the network comes and goes — Spotify stubbed at the network boundary with real state (a device, a current track, an actual queue — and in playlist mode the playlist, the client's own copy of it, and appends that never reach it), driven by Playwright. Cases 29–34 cover playlist mode. Every check asserts on what was **sent to the device** or what the screen **says** |
 | `scripts/fit_tests.mjs` | whether the layout holds at eleven window sizes: the cover square and clear of the top bar, the title, the controls and the footer; the sleeve turning on a click; the panel's search field inside its column |
 
 `net_tests.mjs` covers the cases that matter: a poll failing mid-track, a tap on
@@ -365,8 +332,12 @@ The radio should degrade, never break:
 - **No graph rendering.** That is New Release Atlas. The only trace of the graph
   here is one caption: *shared artist · Kenny Dope*.
 - **No server, no API keys in the bundle.** PKCE, client-side, or nothing.
-- **No playlist objects.** Not in the engine, not on Spotify. A radio that
-  builds a playlist is a playlist with extra steps.
+- **No playlist *in the engine*.** The walk is still decided one step at a
+  time and can change course at every track. On Spotify there is now exactly
+  one playlist object — the radio's own, used as the playback context and
+  rewritten as it goes (see "A playlist instead of a queue"). The rule "no
+  playlist objects, ever" fell because the context it forced (one track, then
+  an album) was the root of every overlap with the user's queue.
 - **No AI.** The walk is a rule engine over a graph, so it is deterministic,
   free, private and works offline — the same choice the Atlas made for its
   prompt-to-playlist engine.

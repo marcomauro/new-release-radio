@@ -47,6 +47,9 @@ version):
 | `adopt(ref)` | – | take over a session that is already playing, without sending a play command |
 | `prime(tracks)` | – | learn how the platform will report these tracks (see "Refs are archive refs" below); the engine calls it before adopting a session already on air |
 | `canonicalRef(ref)` | – | a ref as the platform reports it, in archive terms (the inverse of any relinking) |
+| `usesPlaylist()` | – | with `CAPS.QUEUE`: the session plays from a container the provider owns (Spotify's playlist mode) rather than the user's shared queue. The engine then stops following tracks it did not choose |
+| `isOwnTrack(ref)` | – | with `usesPlaylist()`: the provider put this track in its container. A track that is not is the listener's, and the walk stands aside |
+| `isOwnContext(context)` | – | with `usesPlaylist()`: this context (Snapshot `context`) is the provider's container. Anything else is something the listener started |
 | `mount(el)` / `unmount()` | – | for platforms that need a DOM host (iframes). **Assume the host element can be replaced**: Spotify's iFrame API swaps it for its own `<iframe>`, which is why the UI hands over a child inside a styled cage rather than a styled element. |
 | `artwork(track)` | – | `{ url, fallback }` or `null`, with `CAPS.ARTWORK` |
 | `teardown()` | – | called when the user switches provider |
@@ -68,6 +71,7 @@ version):
   volume,        // 0-100 or null when unknown
   volumeAvailable, // false disables the slider (and the UI explains why)
   skipped,    // with an endedRef that ended early: why, in one sentence (said out loud)
+  context,    // what the platform plays from (a playlist, an album), when it says
 }
 ```
 

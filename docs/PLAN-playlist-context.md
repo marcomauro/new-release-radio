@@ -1,7 +1,9 @@
 # Piano: dalla coda alla playlist come contesto di riproduzione
 
-**Stato:** proposta, niente di costruito. Sostituisce la sezione "A buffer instead
-of a queue — the open decision" di `docs/ARCHITECTURE.md` una volta approvata.
+**Stato:** Fasi 1–3 e 5 costruite (branch `claude/playlist-context`); la sezione
+"A playlist instead of a queue — built" di `docs/ARCHITECTURE.md` descrive cosa è
+in produzione. Restano il test sul telefono, la Fase 4 (due istanze) e la Fase 6
+(pulizia).
 
 ## 1. Diagnosi: perché la radio si sovrappone alla coda di Spotify
 

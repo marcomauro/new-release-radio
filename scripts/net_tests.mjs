@@ -99,9 +99,49 @@ function makeWorld(startId) {
     // whatever was asked for, and reports it — not the one the archive has.
     // On a real account about half the archive plays relinked.
     relink: false,
+    // Playlist mode. `playlists` is Spotify's own copy of each playlist; `ctx`
+    // is the CLIENT's copy of the one it plays, taken at the `play` — which is
+    // what the field tests showed: appends reach it late (2–23 s) or, here with
+    // `dropAppends`, never, and removals never do. When the client reaches the
+    // end of its copy it goes back to the first item, paused.
+    playlists: new Map(), // id -> { name, description, items: [ids] }
+    ctx: null, // { playlistId, items: [ids], index }
+    dropAppends: false,
     seen: [], // every request the stub was asked for, fulfilled or not
     calls: [], // every request it actually answered: `${method} ${path}`
   }
+}
+
+/**
+ * A track ends: what the player plays next. The user's queue first, then the
+ * context — the client's copy of the playlist, or the album / one-track context
+ * of queue mode.
+ */
+function finishTrack(world) {
+  const nextId = world.queue.shift()
+  if (nextId) {
+    world.current = nextId
+    world.position = 0
+    world.playing = !world.deaf
+    return
+  }
+  if (world.ctx) {
+    const c = world.ctx
+    if (c.index + 1 < c.items.length) {
+      c.index += 1
+      world.current = c.items[c.index]
+      world.position = 0
+      world.playing = !world.deaf
+    } else {
+      // The end of what the client loaded: back to the first item, paused.
+      c.index = 0
+      world.current = c.items[0]
+      world.position = 0
+      world.playing = false
+    }
+    return
+  }
+  afterQueue(world)
 }
 
 /** What a real player does when the appended queue is exhausted. */
@@ -168,6 +208,7 @@ function answer(world, method, path, search, body) {
         repeat_state: world.repeat,
         shuffle_state: world.shuffle,
         item: item(world.current),
+        context: world.contextUri ? { uri: world.contextUri } : null,
       },
     }
   }
@@ -178,7 +219,9 @@ function answer(world, method, path, search, body) {
     return {
       json: {
         currently_playing: world.current ? item(world.current) : null,
-        queue: world.queue.map(item),
+        // The user's queue, then what the context will play: on a playlist,
+        // the rest of the client's copy.
+        queue: [...world.queue, ...(world.ctx ? world.ctx.items.slice(world.ctx.index + 1) : [])].map(item),
       },
     }
   }
@@ -196,7 +239,20 @@ function answer(world, method, path, search, body) {
     }
     // A resume with nothing loaded has nothing to resume.
     if (!context && !world.current) return NO_DEVICE
-    if (context) {
+    if (context && context.startsWith('spotify:playlist:')) {
+      // Playlist mode: the client loads ITS copy of the playlist now.
+      const pl = world.playlists.get(context.slice('spotify:playlist:'.length))
+      if (!pl) return { status: 404, json: { error: { status: 404, message: 'Context not found' } } }
+      const items = [...pl.items]
+      const want = body.offset && body.offset.uri ? idFromUri(body.offset.uri) : null
+      const index = want ? items.indexOf(want) : (body.offset && body.offset.position) || 0
+      if (index < 0 || !items.length) return { status: 400, json: { error: { status: 400, message: 'offset not in context' } } }
+      world.ctx = { playlistId: pl.id, items, index }
+      world.current = items[index]
+      world.position = 0
+      world.context = [world.current]
+      world.contextUri = context
+    } else if (context) {
       // A real `play` replaces the context: this is the restart we must never
       // see happen from a stale state. It does NOT empty the queue: Spotify
       // keeps what was queued and plays it next, and has no endpoint that
@@ -206,6 +262,7 @@ function answer(world, method, path, search, body) {
       world.position = 0
       world.context = [world.current]
       world.contextUri = context
+      world.ctx = null
     }
     world.playing = !world.deaf && !world.asleep
     return { status: 204 }
@@ -220,15 +277,36 @@ function answer(world, method, path, search, body) {
     return { status: 204 }
   }
   if (method === 'POST' && p === '/me/player/next') {
-    const nextId = world.queue.shift()
-    if (nextId) {
-      world.current = nextId
-      world.position = 0
-      world.playing = !world.deaf
-    } else {
-      afterQueue(world)
-    }
+    finishTrack(world)
     return { status: 204 }
+  }
+  /* --- playlists (playlist mode) ------------------------------------------ */
+  if (method === 'POST' && p === '/me/playlists') {
+    const id = `stubpl${world.playlists.size + 1}`
+    world.playlists.set(id, { id, name: body.name, description: body.description || '', items: [] })
+    return { status: 201, json: { id, name: body.name, description: body.description || '' } }
+  }
+  if (method === 'GET' && p === '/me/playlists') {
+    return { json: { items: [...world.playlists.values()].map(({ id, name, description }) => ({ id, name, description })), next: null } }
+  }
+  const plMatch = p.match(/^\/playlists\/([^/]+)(\/items)?$/)
+  if (plMatch) {
+    const pl = world.playlists.get(decodeURIComponent(plMatch[1]))
+    if (!pl) return { status: 404, json: { error: { status: 404, message: 'Not found' } } }
+    const uris = (body && body.uris) || []
+    if (!plMatch[2] && method === 'GET') return { json: { id: pl.id, name: pl.name, description: pl.description, snapshot_id: `s${pl.items.length}` } }
+    if (method === 'GET') return { json: { items: pl.items.map((id) => ({ item: { uri: `spotify:track:${id}` } })), next: null, total: pl.items.length } }
+    if (method === 'PUT') {
+      pl.items = uris.map(idFromUri)
+      return { json: { snapshot_id: `s${pl.items.length}` } }
+    }
+    if (method === 'POST') {
+      const ids = uris.map(idFromUri)
+      pl.items.push(...ids)
+      // The client playing it may or may not see the append.
+      if (world.ctx && world.ctx.playlistId === pl.id && !world.dropAppends) world.ctx.items.push(...ids)
+      return { status: 201, json: { snapshot_id: `s${pl.items.length}` } }
+    }
   }
   if (method === 'PUT' && p === '/me/player/repeat') {
     if (world.refuseModes) return { status: 403, json: { error: { status: 403, message: 'Player command failed: Restriction violated', reason: 'UNKNOWN' } } }
@@ -334,7 +412,10 @@ async function install(page, world) {
     // A restart and a resume are the same endpoint; only the body tells them
     // apart, and only one of them is the bug.
     let label = `${method} ${url.pathname.replace('/v1', '')}`
-    if (label === 'PUT /me/player/play' && body && (body.uris || body.context_uri)) label += ' [restart]'
+    if (label === 'PUT /me/player/play' && body && (body.uris || body.context_uri)) {
+      label += ' [restart]'
+      if (body.context_uri && body.context_uri.startsWith('spotify:playlist:')) label += ' [playlist]'
+    }
     world.calls.push(label)
     if (out.status === 204) return route.fulfill({ status: 204, body: '' })
     return route.fulfill({
@@ -346,13 +427,15 @@ async function install(page, world) {
 }
 
 /** A logged-in browser: tokens in place before any script runs. */
-const seedTokens = (expired = false) => `
+const PLAYLIST_SCOPE = 'user-modify-playback-state user-read-playback-state user-read-currently-playing playlist-modify-private playlist-read-private'
+const seedTokens = (expired = false, scope = '') => `
   localStorage.setItem('nrr_sp_tokens', JSON.stringify({
     access_token: 'tok-seed',
     refresh_token: 'refresh-1',
     expires_at: ${expired ? 'Date.now() - 1000' : 'Date.now() + 3600000'},
-    scope: ''
+    scope: ${JSON.stringify(scope)}
   }))
+  localStorage.removeItem('nrr_sp_station_playlist')
   localStorage.removeItem('nrr_session_v1')
 `
 
@@ -387,10 +470,10 @@ const check = (name, pass, detail = '') => {
   console.log(`  ${mark}  ${name}${detail ? ` — ${detail}` : ''}`)
 }
 
-async function openRadio(browser, world, { expiredToken = false, startId } = {}) {
+async function openRadio(browser, world, { expiredToken = false, startId, scope = '' } = {}) {
   const context = await browser.newContext({ viewport: { width: 420, height: 860 } })
   const page = await context.newPage()
-  await page.addInitScript(seedTokens(expiredToken))
+  await page.addInitScript(seedTokens(expiredToken, scope))
   await install(page, world)
   await page.goto(`${ORIGIN}${BASE}?track=${startId}`, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('.meta .title', { timeout: 15000 })
@@ -861,6 +944,174 @@ export default async function run() {
         `${await ui.why(page)} · ${await ui.notice(page)}`)
       check('nothing was restarted', !world.calls.some((c) => c.includes('[restart]')))
       check('and the walk queued its next track', world.queue.length >= 1, `${world.queue.length} queued`)
+      await context.close()
+    }
+
+    /* --- playlist mode ------------------------------------------------------
+       A session with the playlist scopes plays from the radio's own private
+       playlist. The user's queue (`world.queue`) is never written by the radio. */
+
+    /** Cold start in playlist mode: nothing on air, the user presses ▶. */
+    const openPlaylistRadio = async (world) => {
+      world.current = null
+      world.playing = false
+      const opened = await openRadio(browser, world, { startId, scope: PLAYLIST_SCOPE })
+      await sleep(1500)
+      await opened.page.locator('.ctl.main').click()
+      // A `play` waits for the playlist write to reach the client (3.5 s).
+      await opened.page.waitForFunction(() => {
+        const t = document.querySelector('.bar span')
+        return t && t.textContent !== '0:00'
+      }, null, { timeout: 20000 }).catch(() => {})
+      await sleep(3500)
+      return opened
+    }
+    const playlistOf = (world) => (world.ctx ? world.playlists.get(world.ctx.playlistId) : null)
+
+    /* 29 — playlist mode: the radio plays from its own playlist, never the queue */
+    if (want(29)) {
+      console.log('\n29 · playlist mode: a cold start plays from the radio\'s own playlist')
+      const world = makeWorld(startId)
+      world.position = 0
+      const { context, page } = await openPlaylistRadio(world)
+      const pl = playlistOf(world)
+      check('one private playlist was made', world.playlists.size === 1, `${world.playlists.size} playlists`)
+      check('the device plays from it', !!world.contextUri && world.contextUri.startsWith('spotify:playlist:'), world.contextUri)
+      check('what plays is the walk\'s track', (nodeById.get(world.current) || {}).title === (await ui.title(page)),
+        `on air "${(nodeById.get(world.current) || {}).title}" · screen "${await ui.title(page)}"`)
+      check('the walk\'s next track was appended to it', !!pl && pl.items.length >= 2, pl ? pl.items.length + ' items' : 'none')
+      check('the user\'s queue was never written', !world.calls.includes('POST /me/player/queue') && world.queue.length === 0,
+        world.calls.filter((c) => c.includes('player/queue')).join(', '))
+      check('one start, no second play', world.calls.filter((c) => c.includes('[restart]')).length === 1,
+        world.calls.filter((c) => c.includes('[restart]')).join(', '))
+      // Three tracks end by themselves: one step each, nothing restarted.
+      const step0 = await ui.step(page)
+      for (let i = 0; i < 3; i++) {
+        finishTrack(world)
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(5000)
+      }
+      check('the walk advanced one step per track', (await ui.step(page)) === step0 + 3, `#${step0} → #${await ui.step(page)}`)
+      check('the screen names what is on air', (nodeById.get(world.current) || {}).title === (await ui.title(page)),
+        `on air "${(nodeById.get(world.current) || {}).title}" · screen "${await ui.title(page)}"`)
+      check('still one start', world.calls.filter((c) => c.includes('[restart]')).length === 1)
+      await context.close()
+    }
+
+    /* 30 — playlist mode: a track the listener queues plays, and the radio carries on */
+    if (want(30)) {
+      console.log('\n30 · playlist mode: the listener queues a track of their own')
+      const world = makeWorld(startId)
+      world.position = 0
+      const { context, page } = await openPlaylistRadio(world)
+      const step0 = await ui.step(page)
+      const title0 = await ui.title(page)
+      const pl = playlistOf(world)
+      const mine = new Set(pl ? pl.items : [])
+      const theirs = graph.nodes.find((n, i) => i > 60 && !mine.has(n.id))
+      world.queue.push(theirs.id) // added from the Spotify app
+      finishTrack(world) // the current track ends: Spotify plays the listener's
+      await sleep(5000)
+      check('Spotify plays the listener\'s track', world.current === theirs.id)
+      check('the walk did not follow it', (await ui.step(page)) === step0 && (await ui.title(page)) === title0,
+        `#${step0} → #${await ui.step(page)} · "${await ui.title(page)}"`)
+      check('and said why', /your queue/i.test(await ui.notice(page)), await ui.notice(page))
+      check('nothing was skipped or restarted', !world.calls.includes('POST /me/player/next')
+        && world.calls.filter((c) => c.includes('[restart]')).length === 1)
+      finishTrack(world) // their track ends: back to the playlist
+      await sleep(5000)
+      check('back on the playlist, the walk moved one step', (await ui.step(page)) === step0 + 1,
+        `#${step0} → #${await ui.step(page)}`)
+      check('the screen names what is on air', (nodeById.get(world.current) || {}).title === (await ui.title(page)),
+        `on air "${(nodeById.get(world.current) || {}).title}" · screen "${await ui.title(page)}"`)
+      await context.close()
+    }
+
+    /* 31 — playlist mode: an append the client never sees is re-anchored at the boundary */
+    if (want(31)) {
+      console.log('\n31 · playlist mode: the client misses an append — re-anchor at the track change')
+      const world = makeWorld(startId)
+      world.position = 0
+      world.dropAppends = true // appends reach Spotify, never the playing client
+      const { context, page } = await openPlaylistRadio(world)
+      const step0 = await ui.step(page)
+      const pl = playlistOf(world)
+      const next = pl && pl.items[1]
+      check('the next track is in the playlist', !!next, pl ? pl.items.join(', ') : 'none')
+      check('but not in the client\'s copy', world.ctx && !world.ctx.items.includes(next))
+      const starts0 = world.calls.filter((c) => c.includes('[restart]')).length
+      // 8 s before the end of the track: the provider checks, then plays the
+      // playlist again from the next track ~1.5 s before the boundary.
+      const dur = Math.round(((nodeById.get(world.current) || {}).duration_sec || 210) * 1000)
+      world.position = dur - 8000
+      await sleep(11000)
+      check('a re-anchor was sent', world.calls.filter((c) => c.includes('[playlist]')).length === starts0 + 1,
+        world.calls.filter((c) => c.includes('[restart]')).join(', '))
+      check('it plays the walk\'s next track', world.current === next, `on air ${world.current}, next ${next}`)
+      await sleep(3000)
+      check('the walk moved one step with it', (await ui.step(page)) === step0 + 1, `#${step0} → #${await ui.step(page)}`)
+      check('not "ran out"', !/ran out|outside the archive/i.test(`${await ui.notice(page)} ${await ui.why(page)}`),
+        `${await ui.notice(page)} · ${await ui.why(page)}`)
+      await context.close()
+    }
+
+    /* 32 — playlist mode: skip is the platform's own next, inside the playlist */
+    if (want(32)) {
+      console.log('\n32 · playlist mode: two skips')
+      const world = makeWorld(startId)
+      world.position = 0
+      const { context, page } = await openPlaylistRadio(world)
+      const step0 = await ui.step(page)
+      for (let i = 0; i < 2; i++) {
+        // eslint-disable-next-line no-await-in-loop
+        await page.locator('.ctl[title^="Next"]').click()
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(4500)
+      }
+      check('the walk moved two steps', (await ui.step(page)) === step0 + 2, `#${step0} → #${await ui.step(page)}`)
+      check('the screen names what is on air', (nodeById.get(world.current) || {}).title === (await ui.title(page)),
+        `on air "${(nodeById.get(world.current) || {}).title}" · screen "${await ui.title(page)}"`)
+      check('still on the radio\'s playlist', !!world.contextUri && world.contextUri.startsWith('spotify:playlist:'))
+      check('the user\'s queue was never written', !world.calls.includes('POST /me/player/queue'))
+      await context.close()
+    }
+
+    /* 34 — playlist mode: a skip the client is not ready for must not go back to the first track */
+    if (want(34)) {
+      console.log('\n34 · playlist mode: skip when the client never saw the next track')
+      const world = makeWorld(startId)
+      world.position = 0
+      world.dropAppends = true
+      const { context, page } = await openPlaylistRadio(world)
+      const step0 = await ui.step(page)
+      const pl = playlistOf(world)
+      const next = pl && pl.items[1]
+      const nexts0 = world.calls.filter((c) => c === 'POST /me/player/next').length
+      await page.locator('.ctl[title^="Next"]').click()
+      await sleep(6000)
+      check('the walk\'s next track is on air', world.current === next && world.playing, `on air ${world.current}, next ${next}, playing=${world.playing}`)
+      check('no `next` into a client that would wrap', world.calls.filter((c) => c === 'POST /me/player/next').length === nexts0)
+      check('the walk moved one step', (await ui.step(page)) === step0 + 1, `#${step0} → #${await ui.step(page)}`)
+      check('the screen names what is on air', (nodeById.get(world.current) || {}).title === (await ui.title(page)),
+        `on air "${(nodeById.get(world.current) || {}).title}" · screen "${await ui.title(page)}"`)
+      await context.close()
+    }
+
+    /* 33 — a session without the playlist scopes stays in queue mode */
+    if (want(33)) {
+      console.log('\n33 · an older session (no playlist scopes): queue mode, as before')
+      const world = makeWorld(startId)
+      const { context, page } = await openRadio(browser, world, { startId })
+      await settle(page, world)
+      await sleep(2500)
+      check('no playlist was touched', !world.calls.some((c) => c.includes('/playlists')),
+        world.calls.filter((c) => c.includes('/playlists')).join(', '))
+      check('the next track went to Spotify\'s queue', world.queue.length >= 1, `${world.queue.length} queued`)
+      await page.locator('.chip.accent').click() // the panel
+      await sleep(600)
+      await page.locator('.panel .chip', { hasText: 'player' }).first().click()
+      await sleep(400)
+      check('the panel offers to reconnect for the playlist', (await page.locator('text=Reconnect Spotify').count()) > 0)
       await context.close()
     }
 

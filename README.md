@@ -80,7 +80,7 @@ Check what happens when the network comes and goes — the hardest thing to test
 hand, and the source of the worst bug this app has had:
 
 ```bash
-node scripts/net_tests.mjs           # 35 cases, ~15 minutes
+node scripts/net_tests.mjs           # 41 cases, ~19 minutes
 node scripts/net_tests.mjs --only 3  # just the recovery case
 node scripts/net_tests.mjs --headed  # watch it happen
 ```
@@ -136,11 +136,18 @@ it on a phone: a browser may want the first tap on the video itself (the
 radio says so), and a video does not play while the app is in the background.
 Pick it in the panel, or open `?player=youtube`.
 
-**Spotify Connect is the real radio.** Playback is started once on the seed
-track and every track the walk decides is appended to Spotify's own queue
-(`POST /me/player/queue`), so the stream never stops, never restarts, and no
-playlist is ever created. The app is a remote control: the audio comes out of
-Spotify on the device you choose.
+**Spotify Connect is the real radio.** The radio plays from **one private
+playlist of its own**, "New Release Radio", which it writes as the walk goes on:
+Spotify plays through it by itself, so the stream never stops and never
+restarts, and **your Spotify queue stays yours** — whatever you add plays first,
+then the radio carries on. The playlist appears in your account; it is reused,
+never multiplied, and the radio never deletes it. The app is a remote control:
+the audio comes out of Spotify on the device you choose.
+
+This needs the `playlist-modify-private` and `playlist-read-private` scopes,
+asked at login. A session from before them keeps working in **queue mode** (the
+first track's album plus Spotify's shared queue) and the panel offers to
+reconnect; `?mode=queue` forces queue mode, for comparing the two.
 
 **A live Spotify session always wins.** If there is a token, the radio
 remote-controls Spotify — it never stays on YouTube for someone with a Premium

@@ -23,7 +23,13 @@ export const CLIENT_ID = ENV.VITE_SPOTIFY_CLIENT_ID || '90be0fb998cf44b3b3b6560c
 
 // user-read-currently-playing is what lets the radio notice that a track ended
 // even when playback moved to another device.
-const SCOPES = 'user-modify-playback-state user-read-playback-state user-read-currently-playing'
+//
+// The playlist scopes let the radio play from ONE private playlist of its own
+// instead of the seed track's album plus the shared queue (see
+// providers/spotify/station-playlist.js). A session granted before they were
+// asked for still works — in queue mode — and the panel offers to reconnect.
+export const PLAYLIST_SCOPES = ['playlist-modify-private', 'playlist-read-private']
+const SCOPES = ['user-modify-playback-state', 'user-read-playback-state', 'user-read-currently-playing', ...PLAYLIST_SCOPES].join(' ')
 
 export const REDIRECT_URI =
   typeof window !== 'undefined' ? window.location.origin + (ENV.BASE_URL || '/') : ''

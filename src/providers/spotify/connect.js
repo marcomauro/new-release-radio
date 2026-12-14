@@ -5,12 +5,23 @@
    speaker), we only steer it. This is the provider that makes the radio a real
    radio — whole tracks, gapless, endless.
 
-   How the endless stream works here: playback is started ONCE on the seed
-   track — played from its album, because Spotify no longer loads a bare
-   `uris` list (see api.playContext) — and every track the walk decides is
-   appended with `POST /me/player/queue`. Spotify keeps playing without interruption, and the
-   radio learns what is on air by polling `/me/player`. No playlist is ever
-   created, nothing is ever restarted.
+   How the endless stream works here — two modes, same contract to the engine:
+
+   • **playlist mode** (the session has the playlist scopes): the radio plays
+     from ONE private playlist of its own (station-playlist.js). A start writes
+     the track into it and plays it; every track the walk decides is appended;
+     Spotify plays through it by itself. The user's queue is never touched, so
+     what they add plays first and then Spotify comes back to the playlist.
+     The client sees appends late (2–23 s), so near the end of each track the
+     provider checks that the next one is loaded and, when it is not, plays the
+     playlist again from it right at the boundary — measured inaudible.
+   • **queue mode** (an older session, or the playlist refused): playback is
+     started ONCE on the seed track's album — Spotify no longer loads a bare
+     `uris` list (see api.playContext) — and every track the walk decides is
+     appended with `POST /me/player/queue`.
+
+   Either way the radio learns what is on air by polling `/me/player`, and
+   nothing is restarted.
 
    Three things this provider is careful about:
    • an ALREADY RUNNING Spotify session is something to join, not to interrupt —
@@ -24,8 +35,9 @@
    -------------------------------------------------------------------------- */
 
 import * as api from './api.js'
-import { isLoggedIn, login, logout } from './auth.js'
+import { isLoggedIn, login, logout, grantedScopes, PLAYLIST_SCOPES } from './auth.js'
 import { coverFor } from './artwork.js'
+import { createStationPlaylist, PROPAGATE_MS, LATE_APPEND_MS } from './station-playlist.js'
 import { CAPS, makeSnapshot, staleSnapshot, ok, failed } from '../provider.js'
 
 const refOf = (track) => (track && track.id ? `spotify:track:${track.id}` : null)
@@ -48,6 +60,35 @@ const albumStarts = new Map()
 const archiveRefOf = new Map() // uri that plays here -> archive uri
 const canonical = (uri) => (uri && archiveRefOf.get(uri)) || uri
 
+// **Versions the API does not declare.** The macOS client played "Movement 13 -
+// Hope Taking Flight" as "… - Visualizer" — another uri, a suffixed title, no
+// `linked_from`, and `/tracks?market` reporting nothing (docs/spike-0b-results.md).
+// So a track we cannot map by uri is matched by what it is: same first artist,
+// title starting with ours. Only against tracks we looked up ourselves.
+const contentOf = new Map() // archive uri -> { name, artist } (lower case)
+const lower = (s) => (s || '').toLowerCase()
+const artistOf = (t) => lower(t && t.artists && t.artists[0] && t.artists[0].name)
+
+/**
+ * A track object from the player or the queue, in archive terms.
+ * @param {object} t  as Spotify returns it (uri, linked_from, name, artists)
+ */
+function fromPlatform(t) {
+  if (!t || !t.uri) return null
+  const u = t.linked_from && t.linked_from.uri ? t.linked_from.uri : t.uri
+  const c = canonical(u)
+  if (contentOf.has(c) || !t.name) return c
+  const name = lower(t.name)
+  const artist = artistOf(t)
+  for (const [archive, k] of contentOf) {
+    if (k.name && k.name.length >= 4 && k.artist && k.artist === artist && name.startsWith(k.name)) {
+      archiveRefOf.set(u, archive) // learned: the next look is a map hit
+      return archive
+    }
+  }
+  return c
+}
+
 /** Where a track starts in this market, cached: { context, offset }. */
 async function lookup(uri) {
   let start = albumStarts.get(uri)
@@ -58,6 +99,7 @@ async function lookup(uri) {
     }
     start = { context: t.album.uri, offset: t.uri || uri }
     albumStarts.set(uri, start)
+    contentOf.set(uri, { name: lower(t.name), artist: artistOf(t) })
   }
   if (start.offset !== uri) archiveRefOf.set(start.offset, uri)
   return start
@@ -112,6 +154,43 @@ export function createConnectProvider() {
   // failure must never land a device in here — that used to disable the slider
   // for the rest of the session over a lost request.
   const volumeRefused = new Set()
+
+  /* --- playlist mode ------------------------------------------------------ */
+
+  const station = createStationPlaylist()
+  // The session we steer plays from our playlist (we started it there, or found
+  // the player on it). Appends go to the playlist only then.
+  let inPlaylist = false
+  // The playlist was refused (a 403 we did not expect): queue mode until reload.
+  let playlistBroken = false
+  let reanchorTimer = null
+  let boundaryChecked = '' // the track (and position in the playlist) last checked
+  let loadingRecord = false
+  // A start is rewriting the playlist: the boundary check must not act on the
+  // record while it changes under it (it would send a second `play`).
+  let starting = false
+
+  const hasPlaylistScopes = () => {
+    const g = grantedScopes()
+    return PLAYLIST_SCOPES.every((sc) => g.has(sc))
+  }
+  // `?mode=queue` keeps the old behaviour, for comparing the two.
+  const forcedQueue = () =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mode') === 'queue'
+  const playlistMode = () => isLoggedIn() && hasPlaylistScopes() && !playlistBroken && !forcedQueue()
+
+  const cancelReanchor = () => {
+    if (reanchorTimer) clearTimeout(reanchorTimer)
+    reanchorTimer = null
+  }
+
+  /** The uri we wrote into the playlist for this archive ref, if any. */
+  const writtenFor = (ref) => {
+    if (!ref) return null
+    if (station.has(ref)) return ref
+    const st = albumStarts.get(ref)
+    return st && station.has(st.offset) ? st.offset : null
+  }
 
   /* --- repeat and shuffle ------------------------------------------------- */
 
@@ -277,6 +356,92 @@ export function createConnectProvider() {
     }
   }
 
+  /**
+   * Play `uri` (archive) on the device: from the radio's playlist when we can,
+   * from its album otherwise. Errors from the `play` itself propagate (the
+   * caller handles a silent device); a refused playlist falls back to queue
+   * mode instead of stopping the music.
+   */
+  async function playTrack(uri, deviceId) {
+    cancelReanchor()
+    if (playlistMode()) {
+      const pu = await playableUri(uri)
+      let written = false
+      starting = true
+      try {
+        await station.replace([pu])
+        // A `play` sent before the client has the new content plays its old copy
+        // — or nothing at all on a new playlist.
+        await station.settle()
+        written = true
+      } catch (e) {
+        if (api.isNetworkError(e)) {
+          starting = false
+          throw e
+        }
+        playlistBroken = true
+        say('playlist', `could not use the radio's playlist (${e.message || e.status}) — playing from Spotify's queue instead`)
+      }
+      if (written) {
+        try {
+          cancelReanchor()
+          await api.playContext(station.uri(), pu, deviceId)
+          inPlaylist = true
+          station.locate(pu)
+          return
+        } finally {
+          starting = false
+        }
+      }
+      starting = false
+    }
+    inPlaylist = false
+    await playFromAlbum(uri, deviceId)
+  }
+
+  /**
+   * Near the end of a track, make sure the client has the next one. It sees
+   * appends late (2–23 s measured) and removals never; if the next track is not
+   * in its queue a few seconds before the boundary, play the playlist again
+   * from it AT the boundary, which the field test found inaudible. Once per
+   * track.
+   */
+  async function checkBoundary(s) {
+    if (starting) return
+    const remaining = ((s.item && s.item.duration_ms) || 0) - (s.progress_ms || 0)
+    if (remaining > 9000 || remaining <= 0) return
+    const key = `${s.item.uri}@${station.cursor()}`
+    if (boundaryChecked === key) return
+    boundaryChecked = key
+    const next = station.items()[station.cursor() + 1]
+    if (!next) return // nothing written yet: the engine's ran-out recovery owns that
+    let q = null
+    try {
+      q = await api.queueState()
+    } catch (e) {
+      return // could not ask: do nothing rather than guess
+    }
+    const target = canonical(next)
+    const loaded = ((q && q.queue) || []).some((t) => fromPlatform(t) === target)
+    if (loaded) return
+    const at = Math.max(0, remaining - 1500, PROPAGATE_MS - station.sinceWrite())
+    const onAir = s.item.uri
+    if (starting) return
+    reanchorTimer = setTimeout(async () => {
+      reanchorTimer = null
+      if (starting) return
+      try {
+        // Not if the listener paused, or the track changed meanwhile.
+        const now = await api.state()
+        if (!now || !now.is_playing || !now.item || now.item.uri !== onAir) return
+        await api.playContext(station.uri(), next, device ? device.id : undefined)
+        station.locate(next)
+      } catch (e) {
+        handleError(e)
+      }
+    }, at)
+  }
+
   return {
     id: 'spotify-connect',
     label: 'Spotify Connect',
@@ -294,6 +459,9 @@ export function createConnectProvider() {
 
     async init() {
       if (isLoggedIn()) await refreshDevices()
+      // Recognise the radio's playlist on air even when this browser forgot its
+      // id (cleared storage, another device): look it up, never create it here.
+      if (playlistMode()) station.ensure({ create: false }).catch(() => {})
     },
 
     status() {
@@ -305,6 +473,9 @@ export function createConnectProvider() {
         // A dropped connection is a state of the link, not an error to shout.
         messageKind: notice.kind,
         device: device ? device.name : null,
+        // Playlist mode is on for this session; or it could be, after a new login.
+        playlistMode: playlistMode(),
+        playlistUpgrade: isLoggedIn() && !authError && !hasPlaylistScopes() && !forcedQueue(),
       }
     },
 
@@ -316,6 +487,9 @@ export function createConnectProvider() {
       device = null
       devices = []
       lastRef = null
+      inPlaylist = false
+      cancelReanchor()
+      station.reset()
       notice = { kind: '', text: '' }
       modes = { repeat: null, shuffle: null }
       fixes.repeat = 0
@@ -382,7 +556,7 @@ export function createConnectProvider() {
         }
       }
       try {
-        await playFromAlbum(uri, device ? device.id : undefined)
+        await playTrack(uri, device ? device.id : undefined)
         started = true
         lastRef = uri
         clearTransient()
@@ -396,7 +570,7 @@ export function createConnectProvider() {
         if (device && !api.isNetworkError(e) && (e.status === 404 || e.reason === 'NO_ACTIVE_DEVICE')) {
           try {
             await api.transfer(device.id, false)
-            await playFromAlbum(uri, device.id)
+            await playTrack(uri, device.id)
             started = true
             lastRef = uri
             clearTransient()
@@ -428,6 +602,14 @@ export function createConnectProvider() {
       if (!uri) return failed('http', 'not a playable track')
       if (!started) return failed('http', 'nothing is playing yet')
       try {
+        if (inPlaylist) {
+          // Into the playlist the player is walking through. Idempotent: the
+          // engine may ask again for a track the client has not shown yet.
+          const pu = await playableUri(uri)
+          if (!station.ahead().includes(pu)) await station.append([pu])
+          clearTransient()
+          return ok()
+        }
         await api.queue(await playableUri(uri), device ? device.id : undefined)
         clearTransient()
         return ok()
@@ -449,7 +631,17 @@ export function createConnectProvider() {
       try {
         const q = await api.queueState()
         clearTransient()
-        return ((q && q.queue) || []).map((t) => canonical(refOf(t))).filter(Boolean)
+        const seen = ((q && q.queue) || []).map(fromPlatform).filter(Boolean)
+        if (inPlaylist) {
+          // Appended, not shown by the client yet: it usually is within seconds,
+          // sometimes after 20. Still coming — counting it as missing would make
+          // the engine append it a second time.
+          for (const pu of station.ahead()) {
+            const a = canonical(pu)
+            if (!seen.includes(a) && Date.now() - station.appendedAt(pu) < LATE_APPEND_MS) seen.push(a)
+          }
+        }
+        return seen
       } catch (e) {
         handleError(e)
         return null
@@ -457,6 +649,7 @@ export function createConnectProvider() {
     },
 
     async pause() {
+      cancelReanchor()
       try {
         await api.pause()
         return ok()
@@ -484,9 +677,31 @@ export function createConnectProvider() {
       }
     },
 
-    /** Skip is a real "next" on the device: the queued track starts at once. */
+    /**
+     * Skip is a real "next" on the device: the queued track starts at once.
+     * In playlist mode, only if the client has loaded the next track: `next`
+     * past the end of its copy goes back to the FIRST track, paused. Otherwise
+     * play the playlist from that track directly (Spotify has it, the client
+     * reloads on `play`).
+     */
     async skip() {
+      cancelReanchor()
       try {
+        if (inPlaylist) {
+          const target = station.items()[station.cursor() + 1]
+          if (target) {
+            const q = await api.queueState()
+            const want = canonical(target)
+            const loaded = ((q && q.queue) || []).some((t) => fromPlatform(t) === want)
+            if (!loaded) {
+              await station.settle()
+              await api.playContext(station.uri(), target, device ? device.id : undefined)
+              station.locate(target)
+              clearTransient()
+              return ok()
+            }
+          }
+        }
         await api.next()
         clearTransient()
         return ok()
@@ -585,14 +800,35 @@ export function createConnectProvider() {
         }
         const imgs = (s.item.album && s.item.album.images) || []
         // In archive terms: the version that plays here is the track we asked for.
-        lastRef = canonical(
-          s.item.linked_from && s.item.linked_from.uri ? s.item.linked_from.uri : `spotify:track:${s.item.id}`
-        )
+        lastRef = fromPlatform(s.item) || canonical(`spotify:track:${s.item.id}`)
+        const context = (s.context && s.context.uri) || null
+        if (playlistMode() && station.isOurs(context)) {
+          if (!inPlaylist && !loadingRecord) {
+            // The player is on our playlist and this page did not put it there
+            // (a reload, another tab): take the record back from Spotify.
+            loadingRecord = true
+            station
+              .load()
+              .then(() => {
+                inPlaylist = true
+                started = true
+              })
+              .catch(() => {})
+              .finally(() => {
+                loadingRecord = false
+              })
+          }
+          if (inPlaylist) {
+            station.locate(writtenFor(lastRef) || s.item.uri)
+            if (s.is_playing) checkBoundary(s)
+          }
+        }
         return makeSnapshot({
           playing: !!s.is_playing,
           position: s.progress_ms || 0,
           duration: s.item.duration_ms || 0,
           ref: lastRef,
+          context,
           artwork: imgs.length ? { url: imgs[0].url, fallback: imgs[imgs.length - 1].url } : null,
           message: notice.text,
           volume: device ? device.volume : null,
@@ -622,6 +858,23 @@ export function createConnectProvider() {
 
     teardown() {
       started = false
+      inPlaylist = false
+      cancelReanchor()
+    },
+
+    /** Playlist mode, and the session plays from our playlist right now. */
+    usesPlaylist() {
+      return inPlaylist
+    },
+
+    /** Is this context the radio's own playlist? */
+    isOwnContext(contextUri) {
+      return station.isOurs(contextUri)
+    },
+
+    /** Did the radio write this track into its playlist? (playlist mode) */
+    isOwnTrack(ref) {
+      return !!writtenFor(ref)
     },
   }
 }
