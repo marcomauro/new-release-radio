@@ -38,6 +38,22 @@ const DESCRIPTION = `Played by New Release Radio while you listen — it rewrite
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * Spotify made the playlist PUBLIC although it was created with
+ * `public: false` — and `PUT /playlists/{id} {public:false}` answers 200 and
+ * changes nothing (14 Dec 2026, a real account; not in any changelog). Asked
+ * anyway, once per page, in case Spotify starts honouring it; until then the
+ * listener makes it private from the Spotify app (README). Never fatal.
+ */
+async function keepPrivate(id, isPublic) {
+  if (isPublic === false) return
+  try {
+    await api.changePlaylist(id, { public: false })
+  } catch (e) {
+    /* refused or lost: the next start tries again */
+  }
+}
+
 function readId() {
   try {
     return localStorage.getItem(LS_ID) || null
@@ -62,6 +78,17 @@ export function createStationPlaylist() {
   let cursor = -1 // index of the item on air, as far as we know
   let writtenAt = 0
   const appendedAt = new Map() // uri -> when it was appended
+  // Writes go one at a time. A start appends its next track as soon as its
+  // `play` returns, and the engine's loop tops the playlist up on its own
+  // clock: two appends of the same track, each checking before the other had
+  // written, put "Mag Sway" in the playlist twice and it played twice. Each
+  // write now waits for the one before it and checks again when its turn comes.
+  let chain = Promise.resolve()
+  const serial = (fn) => {
+    const run = chain.then(fn, fn)
+    chain = run.catch(() => {})
+    return run
+  }
 
   const uri = () => (id ? `spotify:playlist:${id}` : null)
 
@@ -77,6 +104,7 @@ export function createStationPlaylist() {
         const p = await api.playlist(id)
         if (p && (p.description || '').includes(MARK)) {
           verified = true
+          await keepPrivate(id, p.public)
           return id
         }
       } catch (e) {
@@ -92,6 +120,7 @@ export function createStationPlaylist() {
       const hit = list.find((p) => p && (p.description || '').includes(MARK))
       if (hit) {
         id = hit.id
+        if (create) await keepPrivate(id, hit.public)
         break
       }
       if (!page || !page.next) break
@@ -101,6 +130,7 @@ export function createStationPlaylist() {
       const made = await api.createPlaylist({ name: NAME, public: false, description: DESCRIPTION })
       id = made && made.id
       if (!id) throw { kind: api.HTTP, status: 500, message: 'Spotify did not return the new playlist' }
+      await keepPrivate(id, made.public)
     }
     verified = true
     writeId(id)
@@ -122,24 +152,33 @@ export function createStationPlaylist() {
     appendedAt: (u) => appendedAt.get(u) || 0,
 
     /** New content, for a start. The client sees it only after `settle()` + a `play`. */
-    async replace(uris) {
-      await ensure()
-      await api.replaceItems(id, uris)
-      items = [...uris]
-      cursor = -1
-      writtenAt = Date.now()
-      appendedAt.clear()
+    replace(uris) {
+      return serial(async () => {
+        await ensure()
+        await api.replaceItems(id, uris)
+        items = [...uris]
+        cursor = -1
+        writtenAt = Date.now()
+        appendedAt.clear()
+      })
     },
 
-    async append(uris) {
-      await ensure()
-      await api.addItems(id, uris)
-      const now = Date.now()
-      for (const u of uris) {
+    /**
+     * Append `u` unless it is already ahead of the track on air — checked when
+     * this write's turn comes, not when it was asked for.
+     * @returns {Promise<boolean>} true when it was written
+     */
+    appendOnce(u) {
+      return serial(async () => {
+        if (items.indexOf(u, cursor + 1) >= 0) return false
+        await ensure()
+        await api.addItems(id, [u])
         items.push(u)
+        const now = Date.now()
         appendedAt.set(u, now)
-      }
-      writtenAt = now
+        writtenAt = now
+        return true
+      })
     },
 
     /** Wait until a `play` will see what we wrote. */

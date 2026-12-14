@@ -107,6 +107,9 @@ function makeWorld(startId) {
     playlists: new Map(), // id -> { name, description, items: [ids] }
     ctx: null, // { playlistId, items: [ids], index }
     dropAppends: false,
+    // A real append takes a few hundred ms: long enough for two of them to
+    // overlap, which is how "Mag Sway" went into the playlist twice.
+    appendDelayMs: 0,
     seen: [], // every request the stub was asked for, fulfilled or not
     calls: [], // every request it actually answered: `${method} ${path}`
   }
@@ -407,6 +410,9 @@ async function install(page, world) {
       body = req.postData() ? JSON.parse(req.postData()) : null
     } catch (e) {
       /* not JSON */
+    }
+    if (world.appendDelayMs && method === 'POST' && /\/playlists\/[^/]+\/items$/.test(url.pathname)) {
+      await sleep(world.appendDelayMs)
     }
     const out = answer(world, method, url.pathname, url.searchParams, body)
     // A restart and a resume are the same endpoint; only the body tells them
@@ -1094,6 +1100,31 @@ export default async function run() {
       check('the walk moved one step', (await ui.step(page)) === step0 + 1, `#${step0} → #${await ui.step(page)}`)
       check('the screen names what is on air', (nodeById.get(world.current) || {}).title === (await ui.title(page)),
         `on air "${(nodeById.get(world.current) || {}).title}" · screen "${await ui.title(page)}"`)
+      await context.close()
+    }
+
+    /* 35 — playlist mode: two top-ups at once must not append the same track twice */
+    if (want(35)) {
+      console.log('\n35 · playlist mode: slow appends, a start and the loop topping up together')
+      const world = makeWorld(startId)
+      world.position = 0
+      world.appendDelayMs = 2500 // wide enough that the loop's top-up lands inside a start's
+      const { context, page } = await openPlaylistRadio(world)
+      await sleep(6000)
+      // and new paths, the moment it was seen on the real account
+      for (let i = 0; i < 3; i++) {
+        // eslint-disable-next-line no-await-in-loop
+        await page.locator('.ctl[title^="New path"]').click().catch(() => {})
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(11000)
+      }
+      const pl = playlistOf(world)
+      const items = pl ? pl.items : []
+      const dupes = items.filter((id, i) => items.indexOf(id) !== i)
+      check('no track is in the playlist twice', dupes.length === 0,
+        `${items.length} items${dupes.length ? ', twice: ' + dupes.map((d) => (nodeById.get(d) || {}).title).join(', ') : ''}`)
+      check('the client\'s copy has no repeat either', world.ctx && world.ctx.items.every((id, i) => world.ctx.items.indexOf(id) === i),
+        world.ctx ? world.ctx.items.length + ' loaded' : 'no ctx')
       await context.close()
     }
 

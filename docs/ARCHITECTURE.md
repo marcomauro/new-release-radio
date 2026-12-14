@@ -248,6 +248,8 @@ What the measurements imposed, and where it lives:
 | a `play` on the same playlist at a track boundary is inaudible; mid-track it is not | 9 s before the end of each track the provider checks that the client has the next one; if not, it plays the playlist again from it ~1.5 s before the boundary | `connect.js` `checkBoundary()` |
 | the client may play another version (" - Visualizer") under another uri, with no `linked_from` | a track read back is matched by uri, then by content (first artist + title prefix) against the tracks we looked up | `connect.js` `fromPlatform()` |
 | a playlist cannot be deleted with the playlist scopes | one playlist, found again by a marker in its description, never deleted | `station-playlist.js` `ensure()` |
+| `POST /me/playlists` with `public: false` makes a PUBLIC playlist, and `PUT {public:false}` answers 200 and changes nothing | asked anyway, once per page; the README tells the listener to make it private in the Spotify app | `station-playlist.js` `keepPrivate()` |
+| two top-ups at once (a start's, the loop's) each saw the next track missing and appended it: it played twice | playlist writes are serialised, and an append checks again when its turn comes | `station-playlist.js` `serial()`, `appendOnce()`; net_tests case 35 |
 
 **One rule changes in the engine.** In queue mode a track the radio did not
 choose is followed ("play something like this"). In playlist mode it is the
@@ -272,7 +274,7 @@ ever measured.
 | --- | --- |
 | `scripts/walk.mjs` | the walk itself, in the terminal, with `--explain` and `--stats-only`. Runs in the deploy workflow as a smoke test |
 | `scripts/rules_check.mjs` | that every control in the panel moves the walk: each one is turned end to end on the same seeds and the statistic it claims to drive must move, by a margin. Two once did nothing — see docs/RULES.md, "Every control must move the walk" |
-| `scripts/net_tests.mjs` | what the radio does when the network comes and goes — Spotify stubbed at the network boundary with real state (a device, a current track, an actual queue — and in playlist mode the playlist, the client's own copy of it, and appends that never reach it), driven by Playwright. Cases 29–34 cover playlist mode. Every check asserts on what was **sent to the device** or what the screen **says** |
+| `scripts/net_tests.mjs` | what the radio does when the network comes and goes — Spotify stubbed at the network boundary with real state (a device, a current track, an actual queue — and in playlist mode the playlist, the client's own copy of it, and appends that never reach it), driven by Playwright. Cases 29–35 cover playlist mode. Every check asserts on what was **sent to the device** or what the screen **says** |
 | `scripts/fit_tests.mjs` | whether the layout holds at eleven window sizes: the cover square and clear of the top bar, the title, the controls and the footer; the sleeve turning on a click; the panel's search field inside its column |
 
 `net_tests.mjs` covers the cases that matter: a poll failing mid-track, a tap on
