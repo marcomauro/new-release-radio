@@ -15,6 +15,15 @@
    • no QUEUE (YouTube) — we advance ourselves when poll() reports the track
      ended, and start the next one.
 
+   **Playlist mode** (Spotify, when the session has the playlist scopes) is the
+   same CAPS.QUEUE strategy with a different container: the provider writes the
+   walk into the radio's own playlist instead of the user's shared queue
+   (providers/spotify/connect.js). What changes here is one rule: a track the
+   radio did not write is the LISTENER's — something they queued, or an album
+   they started — and the walk does not follow it. It stands aside and carries
+   on when Spotify comes back to the playlist; after an album of their own,
+   ▶ or ⏭ brings the radio back.
+
    Joining a session that is already running is a first-class case, not an edge
    case: on load, if Spotify is already playing, the radio adopts that session
    (no restart) and — when the track is in the archive — continues the walk from
@@ -318,6 +327,7 @@ export function useRadio() {
   // still holds and will play before anything we queue now (orphanQueue).
   const orphans = useRef(new Map())
   const recheckSoon = useRef(false) // poll again at once: an orphan was just skipped
+  const heldOn = useRef(null) // playlist mode: the listener's track we stood aside for
   const lastReported = useRef([]) // the platform's queue as it last answered
   const outbox = useRef([]) // user intents lost to the network, to replay
   const snapRef = useRef({ playing: false, position: 0, duration: 0 })
@@ -895,6 +905,7 @@ export function useRadio() {
         if (canQueue) {
           const ref = snap.ref
           const seen = lastOnAir.current
+          const inPlaylist = !!(provider.usesPlaylist && provider.usesPlaylist())
 
           // Picks the walk back up when everything we handed over has played:
           // advances past what played while we were blind and starts the next
@@ -982,9 +993,14 @@ export function useRadio() {
           // recovery happens once, and the `play` it sends is pending like any
           // other (above): the walk does not move again until the platform has
           // actually been seen playing.
+          // Playlist mode, and the player is on something else entirely — an
+          // album the listener started. Its end is theirs, not the radio's.
+          const listenersOwn =
+            inPlaylist && snap.context && provider.isOwnContext && !provider.isOwnContext(snap.context)
           if (
             !snap.playing &&
             !rec.pending &&
+            !listenersOwn &&
             hasPlayed.current &&
             !pausedByUs.current &&
             (snap.position || 0) < RAN_OUT_POSITION_MS &&
@@ -1009,6 +1025,7 @@ export function useRadio() {
               }
             }
             if (hit >= 0) {
+              heldOn.current = null
               for (let k = 0; k <= hit; k++) station.advance()
               commitTo(ahead[hit].node, ref)
             } else if (orphans.current.has(ref)) {
@@ -1029,11 +1046,32 @@ export function useRadio() {
               flash(`skipped ${left ? `“${left.title}”, ` : 'a track '}left in Spotify’s queue by the previous path`)
               lastAuditAt.current = 0
               return
+            } else if (inPlaylist && !(provider.isOwnTrack && provider.isOwnTrack(ref))) {
+              // Playlist mode: Spotify is playing something the radio did not
+              // write. In queue mode the walk followed it ("play something like
+              // this"), but here the user's queue is theirs again: a track they
+              // added plays, and then Spotify returns to the playlist — whose
+              // next track is still the walk's. Following would re-plan the walk
+              // around a one-off choice. Stand aside, say so once, and keep the
+              // walk where it is.
+              if (heldOn.current !== ref) {
+                heldOn.current = ref
+                flash(
+                  listenersOwn
+                    ? 'Spotify is playing your own choice — press ▶ to bring the radio back'
+                    : 'playing a track from your queue — the radio carries on after it',
+                  8000
+                )
+              }
+              return
             } else {
               // something else is on air: follow it if we know the track
               const id = provider.trackIdFromRef ? provider.trackIdFromRef(ref) : null
               const node = id && archive ? archive.index.node(id) : null
-              if (node) {
+              // Playlist mode only gets here for a track the radio wrote and the
+              // walk has passed: the client reached the end of what it had
+              // loaded and went back. That is running out, not a choice.
+              if (node && !inPlaylist) {
                 station.jumpTo(node.id, 'device')
                 commitTo(node, ref)
                 flash(`Spotify moved on by itself — the walk picked it up from “${node.title}”`)
@@ -1051,6 +1089,11 @@ export function useRadio() {
                 ) {
                   return
                 }
+                // Playlist mode: not yet (a cooldown, or an append still on its
+                // way) — the next tick decides again. Nothing here is outside
+                // the archive, and taking it as the new position would stop the
+                // recovery from ever happening.
+                if (inPlaylist) return
                 setNotice('playing something outside the archive — the walk is paused here')
                 expectedRef.current = ref
               }

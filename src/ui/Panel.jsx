@@ -260,6 +260,29 @@ export default function Panel({ radio, onClose }) {
             </>
           )}
 
+          {/* A session granted before the radio asked for the playlist scopes
+              still plays, in queue mode — the album of the first track plus
+              Spotify's shared queue. One more consent moves it to its own
+              playlist, which is what keeps the user's queue theirs. */}
+          {radio.status.authenticated && radio.status.playlistUpgrade && (
+            <>
+              <h2>Continuous playback</h2>
+              <button className="opt" onClick={radio.authenticate}>
+                <div className="name">Reconnect Spotify</div>
+                <div className="sub">
+                  the radio plays from its own private playlist — your Spotify queue stays
+                  yours, and the album of the first track no longer slips in
+                </div>
+              </button>
+            </>
+          )}
+          {radio.status.authenticated && radio.status.playlistMode && (
+            <p className="info">
+              playing from the private playlist <strong>New Release Radio</strong> in your
+              Spotify account — it rewrites itself as the walk goes on
+            </p>
+          )}
+
           {/* Repeat and shuffle belong to the user's Spotify player, not to us,
               and they survive between sessions. Repeat is the one that matters:
               the station starts a one-track context, so with repeat on the

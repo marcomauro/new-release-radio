@@ -2,9 +2,11 @@
    providers/spotify/api.js — the slice of the Web API the radio needs, and the
    only place that knows the network can fail.
 
-   Note `queue()`: it is what makes the stream endless. The radio starts
-   playback once and then appends one track at a time as the walk decides it,
-   so playback is never restarted and there is no "playlist" anywhere.
+   Two ways to make the stream endless live here. `addItems()` appends to the
+   radio's own playlist, which is the context Spotify plays through (playlist
+   mode). `queue()` appends to the user's shared queue (queue mode, for a
+   session without the playlist scopes). Either way playback is started once
+   and never restarted.
 
    Everything above this file works with one error shape:
 
@@ -257,6 +259,38 @@ export const shuffle = (on) =>
 
 export const repeat = (mode) =>
   call(`/me/player/repeat?state=${mode}`, { method: 'PUT', policy: 'write' })
+
+/* --- the station playlist ----------------------------------------------------
+   Since February 2026 a playlist's tracks live under `/items` (`/tracks` is
+   gone) and a playlist is created with `POST /me/playlists`. Measured on a real
+   account in docs/spike-0b-results.md. */
+
+export const createPlaylist = (body) =>
+  call('/me/playlists', { method: 'POST', body, policy: 'unsafe' }) // a repeat makes a second playlist
+
+export const playlist = (id, fields = 'id,name,description,snapshot_id') =>
+  call(`/playlists/${encodeURIComponent(id)}?fields=${encodeURIComponent(fields)}`)
+
+export const myPlaylists = (offset = 0) => call(`/me/playlists?limit=50&offset=${offset}`)
+
+/** One page (≤100) of a playlist's track uris, in order. */
+export async function playlistUris(id, offset = 0) {
+  const d = await call(
+    `/playlists/${encodeURIComponent(id)}/items?limit=100&offset=${offset}&fields=${encodeURIComponent(
+      'items(item(uri),track(uri)),next,total'
+    )}`
+  )
+  const items = ((d && d.items) || []).map((x) => ((x && (x.item || x.track)) || {}).uri).filter(Boolean)
+  return { items, next: !!(d && d.next), total: (d && d.total) || items.length }
+}
+
+/** Replace the whole content (≤100 uris). Idempotent, so it may be repeated. */
+export const replaceItems = (id, uris) =>
+  call(`/playlists/${encodeURIComponent(id)}/items`, { method: 'PUT', body: { uris }, policy: 'write' })
+
+/** Append (≤100 uris). Not repeated: a lost answer would append twice. */
+export const addItems = (id, uris) =>
+  call(`/playlists/${encodeURIComponent(id)}/items`, { method: 'POST', body: { uris }, policy: 'unsafe' })
 
 /** Album art for up to 50 ids at once — authenticated, best quality. */
 export async function tracksMeta(ids) {
