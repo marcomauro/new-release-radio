@@ -52,8 +52,13 @@ Archive: **1103 tracks · 6679 links · 12 genres** (playlists #1–#52 + 1 extr
 
 ```bash
 npm install
-npm run dev          # http://localhost:5173/new-release-radio/
+npm run dev -- --host 127.0.0.1   # http://127.0.0.1:5173/new-release-radio/
 ```
+
+Open it at **`127.0.0.1`, not `localhost`**: Spotify no longer accepts
+`localhost` redirect URIs (only loopback IPs), so a login started from
+`http://localhost:5173/…` fails with *"redirect_uri: Not matching
+configuration"*. `--host 127.0.0.1` makes Vite answer on that address.
 
 The archive is fetched from the live Atlas at runtime, with the copy in
 `public/graph.json` as the offline fallback — so the radio works with no setup,
@@ -188,8 +193,16 @@ registered** in the Spotify app dashboard:
 
 ```
 https://marcomauro.github.io/new-release-radio/     # production
-http://localhost:5173/new-release-radio/            # local dev
+http://127.0.0.1:5173/new-release-radio/            # local dev
 ```
+
+Local dev must use the loopback IP: Spotify rejects `localhost` redirect URIs,
+and the match is exact (scheme, host, port, trailing slash). A mismatch shows up
+on Spotify's page as *"redirect_uri: Not matching configuration"*; the
+`redirect_uri=` parameter in that page's address is the URI the app sent.
+The same Spotify app also serves New Release Atlas
+(`https://marcomauro.github.io/new-release-atlas/`), so its URIs live in the
+same list.
 
 The client id lives in [`src/providers/spotify/auth.js`](src/providers/spotify/auth.js)
 and can be overridden at build time with `VITE_SPOTIFY_CLIENT_ID`.
