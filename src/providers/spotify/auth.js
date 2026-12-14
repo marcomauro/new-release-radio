@@ -34,6 +34,15 @@ const TOKEN_URL = 'https://accounts.spotify.com/api/token'
 const LS_TOKENS = 'nrr_sp_tokens'
 const LS_VERIFIER = 'nrr_sp_verifier'
 const LS_STATE = 'nrr_sp_state'
+const LS_RETURN = 'nrr_sp_return'
+
+/** A stored return path, only if it stays on this origin (never an open redirect). */
+function takeReturn() {
+  const p = localStorage.getItem(LS_RETURN) || ''
+  localStorage.removeItem(LS_RETURN)
+  // "/\host" is read by browsers as "//host": refuse any backslash too.
+  return p.startsWith('/') && !p.startsWith('//') && !p.includes('\\') ? p : ''
+}
 
 // A token request that has not answered in this long will not answer at all.
 // Without a deadline, a stalled mobile connection holds the whole radio: every
@@ -120,18 +129,33 @@ export function logout() {
 
 /* --- flow ---------------------------------------------------------------- */
 
-export async function login() {
+/** The scopes the stored session was actually granted (Spotify may grant fewer). */
+export function grantedScopes() {
+  const t = readTokens()
+  return new Set(((t && t.scope) || '').split(/\s+/).filter(Boolean))
+}
+
+/**
+ * @param {{extraScopes?: string[], returnTo?: string}} [opts]
+ *   `extraScopes` — asked on top of the radio's own (the playlist spike asks for
+ *   playlist-modify-private). `returnTo` — a same-origin path to land on after
+ *   the exchange: the redirect URI is fixed to the app's root, because that is
+ *   the only one registered, so another page that logs in comes back through it.
+ */
+export async function login({ extraScopes = [], returnTo = '' } = {}) {
   const verifier = randomString(48) // 96 hex chars (valid range 43-128)
   const state = randomString(8)
   localStorage.setItem(LS_VERIFIER, verifier)
   localStorage.setItem(LS_STATE, state)
+  if (returnTo) localStorage.setItem(LS_RETURN, returnTo)
+  else localStorage.removeItem(LS_RETURN)
   const params = new URLSearchParams({
     client_id: CLIENT_ID,
     response_type: 'code',
     redirect_uri: REDIRECT_URI,
     code_challenge_method: 'S256',
     code_challenge: await challenge(verifier),
-    scope: SCOPES,
+    scope: [SCOPES, ...extraScopes].join(' '),
     state,
   })
   window.location.href = `${AUTH_URL}?${params.toString()}`
@@ -199,6 +223,8 @@ export async function completeLoginIfNeeded() {
   localStorage.removeItem(LS_VERIFIER)
   localStorage.removeItem(LS_STATE)
   clean()
+  const back = takeReturn()
+  if (back) window.location.replace(back)
   return { completed: true, error: '' }
 }
 

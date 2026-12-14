@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>NRR · Fase 0b · playlist come contesto</title>
+    <style>
+      :root { color-scheme: dark; font: 14px/1.45 system-ui, sans-serif; }
+      body { margin: 0; background: #0d0d0f; color: #e8e6e3; }
+      main { max-width: 980px; margin: 0 auto; padding: 20px; }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      h2 { font-size: 15px; margin: 22px 0 6px; }
+      p, li { color: #b9b6b0; }
+      section { border: 1px solid #2a2a30; border-radius: 8px; padding: 12px 14px; margin: 12px 0; }
+      button, select, input { font: inherit; background: #1c1c22; color: inherit; border: 1px solid #3a3a44;
+        border-radius: 6px; padding: 6px 10px; }
+      button { cursor: pointer; }
+      button:hover:not(:disabled) { border-color: #8a8a99; }
+      button:disabled { opacity: .45; cursor: default; }
+      button.primary { background: #1f3b2a; border-color: #2f6b45; }
+      button.danger { background: #3b1f1f; border-color: #6b2f2f; }
+      .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+      #status { font-weight: 600; }
+      #ask { display: none; background: #2a2414; border-color: #6b5a2f; }
+      #ask.on { display: block; }
+      pre { background: #08080a; border: 1px solid #222; border-radius: 6px; padding: 10px; max-height: 360px;
+        overflow: auto; font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; }
+      textarea { width: 100%; height: 160px; background: #08080a; color: inherit; border: 1px solid #222;
+        border-radius: 6px; font: 12px ui-monospace, monospace; }
+      table { border-collapse: collapse; width: 100%; font-size: 13px; }
+      td, th { border-bottom: 1px solid #222; padding: 4px 6px; text-align: left; }
+      .ok { color: #6fd08c; } .bad { color: #e07a7a; } .warn { color: #e0c27a; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Fase 0b · playlist come contesto di riproduzione</h1>
+      <p>
+        Strumento di sviluppo, non fa parte dell'app. Misura sul tuo account e sul dispositivo scelto ciò che il
+        connettore non poteva: affidabilità delle aggiunte, rimozione, riaggancio. Usa una playlist privata dedicata
+        che puoi cancellare alla fine. Vedi <code>docs/PLAN-playlist-context.md</code>.
+      </p>
+
+      <section>
+        <h2>1 · Accesso</h2>
+        <div class="row">
+          <button id="login" class="primary">Accedi con gli scope delle playlist</button>
+          <button id="logout">Esci</button>
+          <span id="scopes"></span>
+        </div>
+      </section>
+
+      <section>
+        <h2>2 · Dispositivo e playlist</h2>
+        <div class="row">
+          <select id="device"><option value="">— nessun dispositivo —</option></select>
+          <button id="refresh">Aggiorna dispositivi</button>
+          <button id="ensure">Prepara playlist di prova</button>
+          <span id="pl"></span>
+        </div>
+        <p>Per provare il telefono: apri Spotify sul telefono, aggiorna i dispositivi e sceglilo qui. La pagina resta sul Mac.</p>
+      </section>
+
+      <section>
+        <h2>3 · Test</h2>
+        <div class="row">
+          <button id="runD">D · copia in memoria (~2 min)</button>
+          <button id="runA">A · aggiunte (20 prove, ~6 min)</button>
+          <button id="runB">B · rimozione (~3 min)</button>
+          <button id="runC">C · riaggancio (~3 min, serve il tuo orecchio)</button>
+          <button id="stop" class="danger">Ferma</button>
+        </div>
+        <div class="row"><span id="status">pronto</span></div>
+        <section id="ask">
+          <div id="askText"></div>
+          <div class="row" id="askButtons"></div>
+        </section>
+        <div id="summary"></div>
+        <pre id="log"></pre>
+      </section>
+
+      <section>
+        <h2>4 · Risultati e pulizia</h2>
+        <div class="row">
+          <button id="copy">Copia risultati (JSON)</button>
+          <button id="clean" class="danger">Pausa e cancella tutte le playlist di prova</button>
+        </div>
+        <div class="row">
+          <input id="extra" size="30" value="0GEvZvWi1YywTVhQVB1i0Y" />
+          <button id="cleanExtra" class="danger">Cancella anche questa playlist (prova della Fase 0)</button>
+        </div>
+        <textarea id="out" readonly></textarea>
+      </section>
+    </main>
+    <script type="module" src="./playlist.js"></script>
+  </body>
+</html>
