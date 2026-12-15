@@ -39,7 +39,7 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
-      includeAssets: ['favicon.svg', 'apple-touch-icon-180-v2.png'],
+      includeAssets: ['favicon.svg', 'favicon-48-v3.png', 'apple-touch-icon-180-v3.png'],
       manifest: {
         id: base,
         name: 'New Release Radio',
@@ -60,9 +60,11 @@ export default defineConfig({
         // downloaded at install time. New URLs are what makes the update
         // detectable. Bump the suffix whenever the artwork changes.
         icons: [
-          { src: 'pwa-192-v2.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-          { src: 'pwa-512-v2.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-          { src: 'pwa-maskable-512-v2.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          { src: 'pwa-192-v3.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: 'pwa-512-v3.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: 'pwa-1024-v3.png', sizes: '1024x1024', type: 'image/png', purpose: 'any' },
+          { src: 'pwa-maskable-192-v3.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+          { src: 'pwa-maskable-512-v3.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
       workbox: {
