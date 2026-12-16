@@ -8,9 +8,14 @@
    Atlas shows — genre islands packed by size, artists kept together — rather
    than a look-alike. Only d3-force is used; no d3 drawing, no zoom library.
 
+   As on the Atlas, the genre territories are packed into the SCREEN: graph
+   units are screen pixels at zoom 1, so a portrait phone gets a tall map and a
+   wide window a wide one (`resize`). A phone-sized screen also gets the Atlas's
+   phone rules: smaller discs and tighter padding, so the islands stay apart.
+
    The simulation is stepped by the caller (a few ticks per frame), so opening
-   the map never blocks the music, and the settled layout is kept per archive:
-   the second time the map opens it is already there.
+   the map never blocks the music, and the layout is kept per archive: the
+   second time the map opens it is already there.
    -------------------------------------------------------------------------- */
 
 import {
@@ -22,17 +27,17 @@ import {
   forceCollide,
 } from 'd3-force'
 
-// Graph units. Only the proportions matter: the view fits whatever comes out.
-const DIMS = { w: 1200, h: 900 }
-const R_MIN = 3
-const R_MAX = 10
-const COLLIDE_PAD = 1.8
+// The Atlas's own numbers (new-release-atlas: src/MusicNetwork.jsx).
+const R_RANGE = { mobile: [3, 8], desktop: [3, 12] }
+const COLLIDE_PAD = { mobile: 1.5, desktop: 2.0 }
+const JITTER = { mobile: 1, desktop: 4 }
 
-/** Node radius in graph units: square-root of the degree, as on the Atlas. */
-export function radiusFor(degree, maxDegree) {
+/** Node radius: square-root scale of the degree, as on the Atlas. */
+export function radiusFor(degree, maxDegree, mobile = false) {
+  const [lo, hi] = R_RANGE[mobile ? 'mobile' : 'desktop']
   const d = Math.max(1, degree || 1)
   const t = (Math.sqrt(d) - 1) / Math.max(1e-9, Math.sqrt(Math.max(1, maxDegree)) - 1)
-  return R_MIN + (R_MAX - R_MIN) * Math.min(1, t)
+  return lo + (hi - lo) * Math.min(1, t)
 }
 
 // Deterministic 0..1 jitter from an id: unequal discs pack organically
@@ -117,7 +122,7 @@ function sparseArtistDrops(nodes, links, { maxClique = 5, k = 2 } = {}) {
 
 // Genre territories with an area proportional to their size, laid out around
 // the centre without overlaps (a small deterministic simulation of its own).
-function packGenreAnchors(genres, counts) {
+function packGenreAnchors(genres, counts, DIMS) {
   const cx = DIMS.w / 2
   const cy = DIMS.h / 2
   const GOLD = Math.PI * (3 - Math.sqrt(5))
@@ -159,10 +164,15 @@ function packGenreAnchors(genres, counts) {
 const cache = new WeakMap()
 
 /**
- * The map of an archive index: `nodes` (the archive's tracks with x, y, r),
- * `byId`, the `links` worth drawing ({ s, t } node pairs), and `tick(n)` to
- * advance the layout — it returns true once the layout has settled. One per
- * index; a second call returns the same object, settled or still moving.
+ * The map of an archive index: `nodes` (layout nodes with x, y, r), `byId`,
+ * the `links` worth drawing (source/target are layout nodes), `hiddenById`
+ * (the thinned-out artist links of each node, drawn only when it is in focus),
+ * and the controls:
+ *   resize(w, h, mobile)  pack the genres into this screen; re-settles
+ *   setBoost(ids, extra)  extra collision room for emphasized nodes
+ *   reheat(alpha)         let the layout move again
+ *   tick(n)               advance; true once settled
+ * One per index; a second call returns the same object.
  */
 export function atlasLayout(index) {
   const hit = cache.get(index)
@@ -172,32 +182,53 @@ export function atlasLayout(index) {
   const genres = index.genres && index.genres.length ? index.genres : [...index.byGenre.keys()]
   const counts = {}
   for (const n of src) counts[n.genre] = (counts[n.genre] || 0) + 1
-  const anchors = packGenreAnchors(genres, counts)
-  const anchor = (g) => anchors.get(g) || { x: DIMS.w / 2, y: DIMS.h / 2 }
+
+  let dims = { w: 1200, h: 900 }
+  let mobile = false
+  let anchors = packGenreAnchors(genres, counts, dims)
+  const anchor = (g) => anchors.get(g) || { x: dims.w / 2, y: dims.h / 2 }
+  let boost = null // { ids: Set, extra }
+  let ticks = 0
 
   // Simulation nodes are our own objects: the archive's are left untouched.
-  const nodes = src.map((n, i) => {
+  const place = (n) => {
     const a = anchor(n.genre)
     const ang = hashJitter(n.id) * Math.PI * 2
     const rad = 6 + 30 * hashJitter(n.id + ':r')
-    return {
+    n.x = a.x + Math.cos(ang) * rad
+    n.y = a.y + Math.sin(ang) * rad
+    n.vx = 0
+    n.vy = 0
+  }
+  const nodes = src.map((n, i) => {
+    const d = {
       id: n.id,
       i,
       genre: n.genre,
       artist: n.artist,
+      title: n.title,
       degree: n.degree || 0,
-      r: radiusFor(n.degree, index.maxDegree),
-      x: a.x + Math.cos(ang) * rad,
-      y: a.y + Math.sin(ang) * rad,
+      r: radiusFor(n.degree, index.maxDegree, false),
     }
+    place(d)
+    return d
   })
   const byId = new Map(nodes.map((n) => [n.id, n]))
 
   const all = index.graph.links
   const drops = sparseArtistDrops(src, all)
   const links = []
+  const hiddenById = new Map()
   all.forEach((l, li) => {
-    if (drops.has(li) || !(l.weight > 0)) return
+    if (!(l.weight > 0)) return
+    if (drops.has(li)) {
+      const h = { source: byId.get(l.source), target: byId.get(l.target), weight: l.weight }
+      for (const id of [l.source, l.target]) {
+        if (!hiddenById.has(id)) hiddenById.set(id, [])
+        hiddenById.get(id).push(h)
+      }
+      return
+    }
     links.push({ source: l.source, target: l.target, weight: l.weight, c: l.c })
   })
 
@@ -215,7 +246,13 @@ export function atlasLayout(index) {
     return 1 / Math.sqrt(Math.max(1, Math.max(artistDeg.get(s) || 1, artistDeg.get(t) || 1)))
   }
   const sameGenre = (l) => l.source.genre === l.target.genre
+  const collideRadius = (d) =>
+    d.r +
+    COLLIDE_PAD[mobile ? 'mobile' : 'desktop'] +
+    hashJitter(d.id) * JITTER[mobile ? 'mobile' : 'desktop'] +
+    (boost && boost.ids.has(d.id) ? boost.extra : 0)
 
+  const collide = forceCollide().radius(collideRadius).strength(1).iterations(3)
   const sim = forceSimulation(nodes)
     .force(
       'link',
@@ -232,13 +269,7 @@ export function atlasLayout(index) {
       'artistCohesion',
       clusterForce((n) => n.genre + '|' + n.artist, 0.15, (k) => 1 / Math.sqrt(Math.max(1, k / 2)))
     )
-    .force(
-      'collide',
-      forceCollide()
-        .radius((d) => d.r + COLLIDE_PAD + hashJitter(d.id) * 3)
-        .strength(1)
-        .iterations(3)
-    )
+    .force('collide', collide)
     .stop()
 
   const map = {
@@ -246,11 +277,55 @@ export function atlasLayout(index) {
     byId,
     // after forceLink has run, source/target are the node objects themselves
     links,
+    hiddenById,
     settled: false,
+    get dims() {
+      return dims
+    },
+    get mobile() {
+      return mobile
+    },
+    resize(w, h, isMobile) {
+      w = Math.round(w)
+      h = Math.round(h)
+      if (w < 50 || h < 50) return
+      if (w === dims.w && h === dims.h && isMobile === mobile) return
+      dims = { w, h }
+      anchors = packGenreAnchors(genres, counts, dims)
+      if (isMobile !== mobile) {
+        mobile = isMobile
+        for (const n of nodes) n.r = radiusFor(n.degree, index.maxDegree, mobile)
+      }
+      sim.force('x', forceX((d) => anchor(d.genre).x).strength(0.26))
+      sim.force('y', forceY((d) => anchor(d.genre).y).strength(0.26))
+      collide.radius(collideRadius)
+      if (ticks === 0) {
+        // never laid out yet: start from the anchors of THIS screen
+        for (const n of nodes) place(n)
+        sim.alpha(1)
+      } else {
+        sim.alpha(Math.max(sim.alpha(), 0.3))
+      }
+      map.settled = false
+    },
+    setBoost(ids, extra) {
+      const same =
+        (!boost && !ids) ||
+        (boost && ids && boost.extra === extra && boost.ids.size === ids.size && [...ids].every((id) => boost.ids.has(id)))
+      if (same) return false
+      boost = ids ? { ids, extra } : null
+      collide.radius(collideRadius)
+      return true
+    },
+    reheat(alpha) {
+      sim.alpha(Math.max(sim.alpha(), alpha))
+      map.settled = false
+    },
     tick(n = 1) {
       if (map.settled) return true
       for (let i = 0; i < n; i++) {
         sim.tick()
+        ticks++
         if (sim.alpha() < sim.alphaMin()) {
           map.settled = true
           break
