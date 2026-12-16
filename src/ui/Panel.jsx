@@ -6,7 +6,7 @@ import { CAPS } from '../providers/index.js'
 
 /* Everything that is not the cover lives behind one button. The panel is a
    list of small decisions: which path through the Atlas, which rules, which
-   player, where to start. No graph, no charts — the map is the other project. */
+   player, where to start. No graph here: the map has its own view (ui/AtlasMap.jsx). */
 
 function Slider({ name, desc, value, min, max, step, onChange, format }) {
   return (
@@ -40,8 +40,8 @@ const BUILD = {
   })(),
 }
 
-export default function Panel({ radio, onClose }) {
-  const [tab, setTab] = useState('path')
+export default function Panel({ radio, onClose, initialTab = 'path' }) {
+  const [tab, setTab] = useState(typeof initialTab === 'string' ? initialTab : 'path')
   const [q, setQ] = useState('')
   const index = radio.archive ? radio.archive.index : null
   const hits = useMemo(() => (index && q ? searchTracks(index, q, 10) : []), [index, q])
@@ -73,7 +73,7 @@ export default function Panel({ radio, onClose }) {
   return (
     <div className="panel">
       <div className="head">
-        <span className="wordmark">New Release Radio</span>
+        <span className="wordmark">Settings</span>
         <span className="spacer" />
         <button className="chip" onClick={onClose}>
           close ✕
