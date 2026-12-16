@@ -1502,6 +1502,7 @@ export function useRadio() {
     why: station ? station.currentWhy : null,
     upNext: station ? station.upNext(2) : [],
     history: station ? station.history(12) : [],
+    trail: station ? station.trail() : [],
     position: station ? station.position : 0,
     cover,
     playing: snapshot.playing,

@@ -432,6 +432,21 @@ export function createStation({ index, ruleset = DEFAULT_RULESET, seedNode, seed
       }
       return out
     },
+    /**
+     * The walk so far as a route on the map, oldest first and ending on the
+     * current track: { id, kind } per step, `kind` being the step's reason
+     * (a link kind, or seed / jump / manual / device / resume, which are not
+     * links). Capped like the saved session, so a long night stays drawable.
+     */
+    trail(n = 200) {
+      const from = Math.max(0, state.played.length - n)
+      const out = []
+      for (let i = from; i < state.played.length; i++) {
+        const s = state.steps[i]
+        out.push({ id: state.played[i], kind: s && s.why ? s.why.kind : 'seed' })
+      }
+      return out
+    },
     /** The decided-but-not-yet-played tracks. */
     upNext(n = 2) {
       fill()

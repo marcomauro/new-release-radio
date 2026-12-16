@@ -6,6 +6,7 @@ import Controls, { ProgressBar } from './ui/Controls.jsx'
 import OutputPill from './ui/OutputPill.jsx'
 import ConnectPill from './ui/ConnectPill.jsx'
 import Panel from './ui/Panel.jsx'
+import AtlasMap from './ui/AtlasMap.jsx'
 import { gColor, gLabel } from './theme.js'
 
 /* One screen: the cover of what is playing, the two lines that name it, the
@@ -25,9 +26,27 @@ const isTouchDevice = () =>
   typeof window.matchMedia === 'function' &&
   window.matchMedia('(hover: none) and (pointer: coarse)').matches
 
+const MapGlyph = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+    <circle cx="5" cy="17" r="2.2" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="7" r="2.2" fill="currentColor" stroke="none" />
+    <circle cx="19" cy="15" r="2.2" fill="currentColor" stroke="none" />
+    <path d="M6.3 15.2 10.7 8.8M13.6 8.6l4 4.8" />
+  </svg>
+)
+
+const GearGlyph = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="3" />
+    <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+  </svg>
+)
+
 export default function App() {
   const radio = useRadio()
+  // false, or the panel tab to open on
   const [panel, setPanel] = useState(false)
+  const [map, setMap] = useState(false)
   const [touch] = useState(isTouchDevice)
   const hostRef = useRef(null)
 
@@ -58,7 +77,8 @@ export default function App() {
         e.preventDefault()
         radio.toggle()
       } else if (e.code === 'ArrowRight') radio.next()
-      else if (e.key === 's') setPanel((p) => !p)
+      else if (e.key === 's') setPanel((p) => (p ? false : 'path'))
+      else if (e.key === 'm') setMap((m) => !m)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -106,16 +126,29 @@ export default function App() {
         ) : null}
         <button
           className="chip accent"
-          onClick={() => setPanel(true)}
+          onClick={() => setPanel('path')}
           title={`Path through the Atlas: ${radio.ruleset.label}${radio.ruleset.custom ? ', tuned by hand' : ''}`}
         >
           {radio.ruleset.label}
           {radio.ruleset.custom ? '*' : ''}
         </button>
-        <button className="chip" onClick={() => setPanel(true)} title={provider ? provider.blurb : ''}>
-          {/* Both labels ship; CSS picks one by width, so no resize listener. */}
-          <span className="wide">{provider ? provider.label : '—'}</span>
-          <span className="narrow">{provider ? provider.shortLabel || provider.label : '—'}</span>
+        {/* The map of the Atlas with the route walked so far. */}
+        <button className="chip map" onClick={() => setMap(true)} title="The Atlas map and the path the radio has walked (m)">
+          <MapGlyph />
+          <span>map</span>
+        </button>
+        {/* Settings: the player, the rules, where to start. It used to be
+            labelled with the player's name ("Spotify Connect"), which read as a
+            button that connects rather than the door to the settings. The
+            player is still named, in the tooltip and in the panel. */}
+        <button
+          className="chip settings"
+          onClick={() => setPanel('player')}
+          title={`Settings (s)${provider ? ` — playing through ${provider.label}` : ''}`}
+          aria-label="settings"
+        >
+          <GearGlyph />
+          <span className="wide">settings</span>
         </button>
       </div>
 
@@ -193,7 +226,8 @@ export default function App() {
         </span>
       </div>
 
-      {panel && <Panel radio={radio} onClose={() => setPanel(false)} />}
+      {panel && <Panel radio={radio} initialTab={panel} onClose={() => setPanel(false)} />}
+      {map && <AtlasMap radio={radio} onClose={() => setMap(false)} />}
     </div>
   )
 }
