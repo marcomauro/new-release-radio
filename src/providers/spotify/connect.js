@@ -165,7 +165,7 @@ export function createConnectProvider() {
   let playlistBroken = false
   let reanchorTimer = null
   let boundaryChecked = '' // the track (and position in the playlist) last checked
-  let loadingRecord = false
+  let loadingRecord = null // the record being read back from Spotify, once
   // A start is rewriting the playlist: the boundary check must not act on the
   // record while it changes under it (it would send a second `play`).
   let starting = false
@@ -182,6 +182,29 @@ export function createConnectProvider() {
   const cancelReanchor = () => {
     if (reanchorTimer) clearTimeout(reanchorTimer)
     reanchorTimer = null
+  }
+
+  /**
+   * The player is on our playlist and this page did not put it there (a
+   * reload, another tab, a phone that killed the page in the background): take
+   * the record back from Spotify. One read at a time, shared by whoever asks.
+   */
+  const loadRecord = () => {
+    if (inPlaylist) return Promise.resolve(true)
+    if (!loadingRecord) {
+      loadingRecord = station
+        .load()
+        .then(() => {
+          inPlaylist = true
+          started = true
+          return true
+        })
+        .catch(() => false)
+        .finally(() => {
+          loadingRecord = null
+        })
+    }
+    return loadingRecord
   }
 
   /** The uri we wrote into the playlist for this archive ref, if any. */
@@ -419,7 +442,11 @@ export function createConnectProvider() {
     try {
       q = await api.queueState()
     } catch (e) {
-      return // could not ask: do nothing rather than guess
+      // Could not ask: do nothing rather than guess — but ask again at the next
+      // poll. Spending the one check of this track on a lost request is how a
+      // dropout in the last seconds of a track let the client run out.
+      if (api.isNetworkError(e)) boundaryChecked = ''
+      return
     }
     const target = canonical(next)
     const loaded = ((q && q.queue) || []).some((t) => fromPlatform(t) === target)
@@ -801,25 +828,22 @@ export function createConnectProvider() {
         // In archive terms: the version that plays here is the track we asked for.
         lastRef = fromPlatform(s.item) || canonical(`spotify:track:${s.item.id}`)
         const context = (s.context && s.context.uri) || null
+        // **The client ran out.** It played everything it had loaded of our
+        // playlist — the network was gone, or the page was asleep and could not
+        // append — went back to the FIRST item (the first track of the session)
+        // and paused. That is not the listener going back, and it is not where
+        // the walk is: say so, with how many of our tracks it played through.
+        let wrapped = null
         if (playlistMode() && station.isOurs(context)) {
-          if (!inPlaylist && !loadingRecord) {
-            // The player is on our playlist and this page did not put it there
-            // (a reload, another tab): take the record back from Spotify.
-            loadingRecord = true
-            station
-              .load()
-              .then(() => {
-                inPlaylist = true
-                started = true
-              })
-              .catch(() => {})
-              .finally(() => {
-                loadingRecord = false
-              })
-          }
+          if (!inPlaylist) loadRecord()
           if (inPlaylist) {
-            station.locate(writtenFor(lastRef) || s.item.uri)
-            if (s.is_playing) checkBoundary(s)
+            const onAir = writtenFor(lastRef) || s.item.uri
+            if (station.isBehind(onAir)) {
+              if (!s.is_playing) wrapped = { ahead: station.ahead().length }
+            } else {
+              station.locate(onAir)
+              if (s.is_playing) checkBoundary(s)
+            }
           }
         }
         return makeSnapshot({
@@ -828,6 +852,7 @@ export function createConnectProvider() {
           duration: s.item.duration_ms || 0,
           ref: lastRef,
           context,
+          wrapped,
           artwork: imgs.length ? { url: imgs[0].url, fallback: imgs[imgs.length - 1].url } : null,
           message: notice.text,
           volume: device ? device.volume : null,
@@ -864,6 +889,29 @@ export function createConnectProvider() {
     /** Playlist mode, and the session plays from our playlist right now. */
     usesPlaylist() {
       return inPlaylist
+    },
+
+    /**
+     * Joining a session the client has run out of (the page was reloaded — a
+     * phone often kills it in the background): the player sits paused on an
+     * earlier track of our playlist, and `walkRef` — the walk's own track,
+     * restored from the last visit — is further on. A page that kept running
+     * learns this from `poll()` (`wrapped`); a new one has no cursor yet, so
+     * the walk's track stands in for it.
+     * @returns {Promise<{ahead:number}|null>} the tracks written after the
+     *   walk's track — what the client played through — or null when the
+     *   player is not behind the walk on our playlist
+     */
+    async wrappedBehind(walkRef, onAirRef) {
+      if (!playlistMode() || !walkRef || !onAirRef) return null
+      if (!(await loadRecord())) return null
+      const items = station.items()
+      const walk = writtenFor(walkRef)
+      const at = walk ? items.lastIndexOf(walk) : -1
+      const on = items.indexOf(writtenFor(onAirRef) || onAirRef)
+      if (at < 0 || on < 0 || on >= at) return null
+      station.locate(walk)
+      return { ahead: station.ahead().length }
     },
 
     /** Is this context the radio's own playlist? */

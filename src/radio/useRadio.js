@@ -66,6 +66,13 @@
    everything that played while it was blind, and starts the next track. A pause
    anywhere else in a track is somebody pressing pause, and pause is sacred.
 
+   In playlist mode the same thing ends differently: the client plays what it
+   had loaded of the radio's playlist, goes back to its FIRST item — the first
+   track of the session — and pauses. The provider reports that as `wrapped`
+   and the walk steps past everything the client played through
+   (`pickUpAfterWrap`); taking that first track for where the walk was is what
+   left a phone paused on it after a dropout.
+
    **A device that has gone looks the same.** The Spotify app suspended in a
    pocket, a speaker switched off: the API answers 204 — no item, position 0,
    an empty queue — which is the ran-out shape exactly, and a `play` into it
@@ -341,6 +348,9 @@ export function useRadio() {
   const pausedByUs = useRef(false) // we asked for the pause, so do not undo it
   const hasPlayed = useRef(false) // the platform has actually played at least once
   const lastRecoveryAt = useRef(0)
+  // The walk has already stepped past what the client played before it went
+  // back (`wrapped`): a retry of the start must not step again.
+  const wrapStepped = useRef(false)
   // The last answer that named a track: { ref, position, duration, playing, at }.
   // A device that vanished (204, no item) answers no questions about what it
   // played before it went; this is the evidence that stands in for it.
@@ -731,6 +741,43 @@ export function useRadio() {
     [provider, station, archive, topUpQueue, rerender, flash, giveUp]
   )
 
+  /**
+   * Playlist mode: the client ran out and went back to an earlier track of our
+   * playlist (`wrapped`, see providers/provider.js). It played the walk's track
+   * and the `ahead` tracks we had written after it, so the walk moves past all
+   * of them and the next one starts. Taking the earlier track for the walk's
+   * position is what left the radio paused on the first track of the session.
+   *
+   * It may count a track too many — written in the last seconds before the
+   * network went, before the client had loaded it — and then the walk skips a
+   * track nobody heard. The other way round would replay one everybody did.
+   */
+  const stepPastWrap = useCallback(
+    (wrapped) => {
+      if (!station || !wrapped) return
+      lastRecoveryAt.current = Date.now()
+      if (wrapStepped.current) return
+      wrapStepped.current = true
+      const steps = 1 + Math.min(wrapped.ahead || 0, station.upNext(RECONCILE_WINDOW).length)
+      for (let i = 0; i < steps; i++) station.advance()
+      setCover(null)
+    },
+    [station]
+  )
+
+  const pickUpAfterWrap = useCallback(
+    async (wrapped, { auto = true } = {}) => {
+      if (!station || !wrapped) return
+      stepPastWrap(wrapped)
+      if (auto) flash('Spotify ran out of the radio’s tracks while the connection was down — picking the walk back up')
+      const r = await startCurrent()
+      if (r && r.ok === false && r.kind !== 'network') {
+        giveUp(`playback did not start: ${r.message} — press ▶ to try again`)
+      }
+    },
+    [station, stepPastWrap, startCurrent, flash, giveUp]
+  )
+
   // advance the walk without touching the platform (it already moved on)
   const commitTo = useCallback(
     (node, ref) => {
@@ -797,6 +844,34 @@ export function useRadio() {
         if (!alive) return
         onAir = provider.canonicalRef(onAir)
       }
+      // **Back on a session the client ran out of.** A phone kills the page in
+      // the background; meanwhile Spotify played what it had of our playlist,
+      // went back to its first track — the first of the session — and paused.
+      // Joining THAT would re-anchor the walk on it, and ▶ would replay the
+      // whole session. The walk restored from the last visit says where the
+      // radio really is: step past what the client played through, and let ▶
+      // carry on from there. No autoplay on a page load.
+      if (
+        !snap.playing &&
+        (snap.position || 0) < RAN_OUT_POSITION_MS &&
+        station.current &&
+        provider.wrappedBehind &&
+        provider.isOwnContext &&
+        provider.isOwnContext(snap.context)
+      ) {
+        const wrapped = await provider.wrappedBehind(await provider.resolve(station.current), onAir)
+        if (!alive) return
+        if (wrapped) {
+          if (provider.adopt) provider.adopt(onAir)
+          // Not the walk's track: ▶ must start the walk, not resume this one.
+          expectedRef.current = null
+          hasPlayed.current = true
+          stepPastWrap(wrapped)
+          setNotice('Spotify ran out of the radio’s tracks while this page was away — press ▶ to carry on from the walk')
+          rerender()
+          return
+        }
+      }
       if (provider.adopt) provider.adopt(onAir)
       expectedRef.current = onAir
       if (snap.artwork) setCover(snap.artwork)
@@ -824,6 +899,7 @@ export function useRadio() {
     link,
     adoptAttempt,
     startCurrent,
+    stepPastWrap,
     applySnapshot,
     noteOutcome,
     rerender,
@@ -864,7 +940,10 @@ export function useRadio() {
         if (snap.volume != null && Date.now() - volumeTouchedAt.current > VOLUME_HOLD_MS) {
           setVolumeState(snap.volume)
         }
-        if (raw && raw.artwork) setCover(raw.artwork)
+        // Not the cover of a track the client went back to: it is not on air
+        // for the radio, and it is what made the screen show the first track.
+        if (raw && raw.artwork && !raw.wrapped) setCover(raw.artwork)
+        if (raw && !raw.stale && !raw.wrapped) wrapStepped.current = false
 
         if (raw && raw.stale) {
           // Nothing new is known, and nothing is worth sending: the connection
@@ -888,6 +967,26 @@ export function useRadio() {
           const r = await provider.enforceModes()
           // A device that refuses is the user's to fix, from the Spotify app.
           if (r && r.ok === false && r.kind !== 'network') flash(r.message, 12000)
+        }
+
+        // **The client ran out and went back** (playlist mode). It played all
+        // it had loaded of our playlist while we could not append — a network
+        // gone, a page asleep in a pocket — returned to the first track of the
+        // session and paused there. Decided before anything else: a top-up
+        // would write after a cursor the client has left, and the ran-out and
+        // ref-change rules below read the platform's queue, which now holds the
+        // whole session again and looks full. A pause the listener made here
+        // stays a pause, and ▶ picks the walk up the same way.
+        if (canQueue && snap.wrapped && !snap.playing && (snap.position || 0) < RAN_OUT_POSITION_MS) {
+          if (recovered) await flushOutbox() // a device chosen during the outage first
+          if (
+            !pausedByUs.current &&
+            !recovery.current.pending &&
+            Date.now() - lastRecoveryAt.current > RECOVERY_COOLDOWN_MS
+          ) {
+            await pickUpAfterWrap(snap.wrapped)
+          }
+          return
         }
 
         if (recovered) {
@@ -1135,6 +1234,7 @@ export function useRadio() {
     archive,
     commitTo,
     startCurrent,
+    pickUpAfterWrap,
     giveUp,
     topUpQueue,
     reconcileQueue,
@@ -1222,6 +1322,12 @@ export function useRadio() {
       return
     }
     pausedByUs.current = false
+    if (snap && snap.wrapped) {
+      // The client went back to an earlier track: resuming would replay the
+      // session from there. Carry on from the walk instead.
+      await pickUpAfterWrap(snap.wrapped, { auto: false })
+      return
+    }
     const onAir = !!(snap && snap.ref && snap.ref === expectedRef.current)
     if (onAir && snap.playing) return // already playing: nothing to restart
     if (onAir) {
@@ -1231,7 +1337,7 @@ export function useRadio() {
     } else {
       await startCurrent()
     }
-  }, [provider, station, startCurrent, flash])
+  }, [provider, station, startCurrent, pickUpAfterWrap, flash])
 
   const pause = useCallback(async () => {
     pausedByUs.current = true
@@ -1257,6 +1363,14 @@ export function useRadio() {
   const next = useCallback(async () => {
     if (!provider || !station) return
     setWantsPlay(true)
+    const snap = snapRef.current
+    if (snap && snap.wrapped && !snap.stale) {
+      // The client went back to an earlier track: its `next` would be the
+      // session's second track. The walk's next is after what it played.
+      pausedByUs.current = false
+      await pickUpAfterWrap(snap.wrapped, { auto: false })
+      return
+    }
     // Our record of the queue is only as fresh as the last audit, and between
     // audits the platform can have emptied it under us — another session's
     // play, a device that dropped the queue. One read is cheap next to what a
@@ -1301,7 +1415,7 @@ export function useRadio() {
     // a real `play` is the honest command here.
     station.skip()
     await startCurrent()
-  }, [provider, station, canQueue, startCurrent, topUpQueue, reconcileQueue, rerender, flash])
+  }, [provider, station, canQueue, startCurrent, pickUpAfterWrap, topUpQueue, reconcileQueue, rerender, flash])
 
   const jumpTo = useCallback(
     async (id) => {

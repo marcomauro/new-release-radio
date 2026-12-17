@@ -53,7 +53,14 @@
 
    Snapshot (everything optional except `playing`):
      { playing, position, duration, ref, endedRef, artwork, message, authError,
-       stale, volume, volumeAvailable, repeat, shuffle, skipped }
+       stale, volume, volumeAvailable, repeat, shuffle, skipped, context,
+       wrapped }
+
+   `wrapped` (a playlist context only): the player ran out of what it had
+   loaded and went back to an earlier track of the radio's own playlist, paused
+   — `{ ahead }` is how many tracks we had written after the one on air, which
+   it played through first. The engine picks the walk up after them instead of
+   taking the earlier track for where the walk is.
 
    `skipped` goes with an `endedRef` that ended early: one short sentence on
    why the platform gave up on the track (a video its owner disabled …). The
@@ -105,6 +112,7 @@ export function makeSnapshot(partial = {}) {
     repeat: null,
     shuffle: null,
     skipped: '',
+    wrapped: null,
     ...partial,
   }
 }

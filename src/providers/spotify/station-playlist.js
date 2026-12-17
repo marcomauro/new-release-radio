@@ -189,16 +189,29 @@ export function createStationPlaylist() {
     sinceWrite: () => Date.now() - writtenAt,
 
     /**
-     * Move the cursor onto `u`, the track on air. Searches forward from the
-     * cursor first: the walk avoids repeats, but a track may appear twice.
-     * @returns {number} the index, or -1 when we did not write it
+     * Move the cursor onto `u`, the track on air. FORWARD only: the cursor is
+     * how far the client has got through what we wrote, and a client that went
+     * back did not un-play anything. It used to follow the client back, and
+     * when the client ran out and returned to the first item, everything the
+     * session had played counted as "ahead" again — the engine saw a full
+     * playlist, never recovered, and the radio sat paused on the first track.
+     * @returns {number} the index, or -1 when it is not at or after the cursor
      */
     locate(u) {
       if (!u) return -1
-      let i = items.indexOf(u, Math.max(0, cursor))
-      if (i < 0) i = items.lastIndexOf(u)
+      const i = items.indexOf(u, Math.max(0, cursor))
       if (i >= 0) cursor = i
       return i
+    },
+
+    /**
+     * Did we write `u` only BEFORE the track on air? That is the client going
+     * back — after it ran out of what it had loaded it returns to the first
+     * item and pauses (docs/PLAN-playlist-context.md, Fase 0).
+     */
+    isBehind(u) {
+      if (!u || cursor <= 0) return false
+      return items.indexOf(u, cursor) < 0 && items.lastIndexOf(u, cursor - 1) >= 0
     },
 
     /** Rebuild the record from Spotify: joining a session already on it. */

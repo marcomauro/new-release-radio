@@ -299,6 +299,8 @@ function answer(world, method, path, search, body) {
     const uris = (body && body.uris) || []
     if (!plMatch[2] && method === 'GET') return { json: { id: pl.id, name: pl.name, description: pl.description, snapshot_id: `s${pl.items.length}` } }
     if (method === 'GET') return { json: { items: pl.items.map((id) => ({ item: { uri: `spotify:track:${id}` } })), next: null, total: pl.items.length } }
+    // The playlist's details (`public`, name, description), not its items.
+    if (!plMatch[2] && method === 'PUT') return { status: 200, json: null }
     if (method === 'PUT') {
       pl.items = uris.map(idFromUri)
       return { json: { snapshot_id: `s${pl.items.length}` } }
@@ -1126,6 +1128,106 @@ export default async function run() {
       check('the client\'s copy has no repeat either', world.ctx && world.ctx.items.every((id, i) => world.ctx.items.indexOf(id) === i),
         world.ctx ? world.ctx.items.length + ' loaded' : 'no ctx')
       await context.close()
+    }
+
+    /* 36 — playlist mode: the network drops long enough for the client to run
+       out. It plays what it had loaded, goes back to the FIRST track of the
+       playlist — the first of the session — and pauses there. When the network
+       is back the radio must pick the walk up, not sit on that track. */
+    if (want(36)) {
+      console.log('\n36 · playlist mode: the client runs out during an outage and wraps to the first track')
+      const world = makeWorld(startId)
+      world.position = 0
+      const { context, page } = await openPlaylistRadio(world)
+      // Two tracks end normally, so the playlist has history behind the cursor.
+      for (let i = 0; i < 2; i++) {
+        finishTrack(world)
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(5000)
+      }
+      const pl = playlistOf(world)
+      const first = pl && pl.items[0]
+      const step0 = await ui.step(page)
+      const onAir0 = world.current
+      const before = pl ? [...pl.items] : []
+      world.mode = 'fail' // the phone loses the network
+      await sleep(4000)
+      // The client plays everything it had loaded, then wraps: back to item 0, paused.
+      let guard = 0
+      while (world.playing && guard++ < 20) finishTrack(world)
+      check('the stub wrapped to the first track, paused', world.current === first && !world.playing,
+        `on air ${world.current}, first ${first}, playing=${world.playing}`)
+      const played = world.ctx ? world.ctx.items.indexOf(onAir0) : -1
+      const loadedAfter = world.ctx ? world.ctx.items.length - 1 - played : 0
+      await sleep(3000)
+      world.mode = 'ok' // the network is back
+      await sleep(24000)
+      check('the radio is playing again', world.playing, `playing=${world.playing}, on air ${world.current}`)
+      check('not the first track of the session', world.current !== first, `on air ${world.current}`)
+      check('still on the radio\'s playlist', !!world.contextUri && world.contextUri.startsWith('spotify:playlist:'), world.contextUri)
+      check('what plays is the walk\'s track', (nodeById.get(world.current) || {}).title === (await ui.title(page)),
+        `on air "${(nodeById.get(world.current) || {}).title}" · screen "${await ui.title(page)}"`)
+      check('the walk moved past what played while blind', (await ui.step(page)) === step0 + loadedAfter + 1,
+        `#${step0} → #${await ui.step(page)} (${loadedAfter} loaded after the track on air)`)
+      check('nothing of the session plays twice', !before.includes(world.current), `on air ${world.current}`)
+      await context.close()
+    }
+
+    /* 37 — playlist mode: the phone killed the page in the background, and the
+       client ran out meanwhile. The page is opened again on a player paused on
+       the first track of the session: joining it would re-anchor the walk there
+       and ▶ would replay the session. */
+    if (want(37)) {
+      console.log('\n37 · playlist mode: the page comes back to a client that ran out and wrapped')
+      const world = makeWorld(startId)
+      world.position = 0
+      const { context, page } = await openPlaylistRadio(world)
+      for (let i = 0; i < 2; i++) {
+        finishTrack(world)
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(5000)
+      }
+      const pl = playlistOf(world)
+      const before = pl ? [...pl.items] : []
+      const first = before[0]
+      const step0 = await ui.step(page)
+      const onAir0 = world.current
+      const saved = await page.evaluate(() => ({
+        session: localStorage.getItem('nrr_session_v1'),
+        playlist: localStorage.getItem('nrr_sp_station_playlist'),
+      }))
+      await context.close() // the browser drops the page
+      let guard = 0
+      while (world.playing && guard++ < 20) finishTrack(world)
+      const loadedAfter = world.ctx ? world.ctx.items.length - 1 - world.ctx.items.indexOf(onAir0) : 0
+      check('the stub wrapped to the first track, paused', world.current === first && !world.playing,
+        `on air ${world.current}, playing=${world.playing}`)
+
+      const ctx2 = await browser.newContext({ viewport: { width: 420, height: 860 } })
+      const page2 = await ctx2.newPage()
+      await page2.addInitScript(seedTokens(false, PLAYLIST_SCOPE))
+      await page2.addInitScript(`
+        localStorage.setItem('nrr_session_v1', ${JSON.stringify(saved.session)});
+        localStorage.setItem('nrr_sp_station_playlist', ${JSON.stringify(saved.playlist)});
+      `)
+      await install(page2, world)
+      await page2.goto(`${ORIGIN}${BASE}`, { waitUntil: 'domcontentloaded' })
+      await page2.waitForSelector('.meta .title', { timeout: 15000 })
+      await sleep(5000)
+      const firstTitle = (nodeById.get(first) || {}).title
+      check('the walk was not re-anchored on the first track', (await ui.title(page2)) !== firstTitle,
+        `screen "${await ui.title(page2)}"`)
+      check('it stepped past what the client played', (await ui.step(page2)) === step0 + loadedAfter + 1,
+        `#${step0} → #${await ui.step(page2)} (${loadedAfter} loaded after the track on air)`)
+      check('it said what happened', /ran out/i.test(await ui.notice(page2)), await ui.notice(page2))
+      check('nothing was started on a page load', !world.playing && world.current === first)
+      await page2.locator('.ctl.main').click()
+      await sleep(7000)
+      check('▶ plays the walk\'s track', world.playing && (nodeById.get(world.current) || {}).title === (await ui.title(page2)),
+        `on air "${(nodeById.get(world.current) || {}).title}" · screen "${await ui.title(page2)}" · playing=${world.playing}`)
+      check('nothing of the session plays twice', !before.includes(world.current), `on air ${world.current}`)
+      check('on the radio\'s playlist', !!world.contextUri && world.contextUri.startsWith('spotify:playlist:'), world.contextUri)
+      await ctx2.close()
     }
 
     /* 33 — a session without the playlist scopes stays in queue mode */
